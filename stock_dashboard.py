@@ -112,6 +112,112 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
 
+def parse_quarterly_metrics(df_fin, df_bs, info_dict, latest_close, preset_cap):
+    """解析最新單季與年度累計毛利率、營益率、淨利率、EPS，以及每股淨值與股本"""
+    res = {
+        "q_label": "最新單季", "cum_label": "年度累計",
+        "q_gm": None, "q_opm": None, "q_npm": None, "q_eps": None,
+        "cum_gm": None, "cum_opm": None, "cum_npm": None, "cum_eps": None,
+        "bvps": info_dict.get("bookValue"),
+        "cap_b": preset_cap if preset_cap > 0 else None
+    }
+
+    try:
+        if not df_fin.empty:
+            piv = df_fin.pivot_table(index="date", columns="type", values="value", aggfunc="first").sort_index()
+            if not piv.empty:
+                latest_dt = pd.to_datetime(piv.index[-1])
+                yr = latest_dt.year
+                q_num = (latest_dt.month - 1) // 3 + 1
+                res["q_label"] = f"{yr} Q{q_num} 單季"
+                res["cum_label"] = f"{yr} Q1~Q{q_num} 累計" if q_num > 1 else f"{yr} Q1 累計"
+
+                def get_col(df_p, candidates):
+                    for c in candidates:
+                        if c in df_p.columns:
+                            return df_p[c]
+                    return pd.Series(dtype=float)
+
+                rev = get_col(piv, ["Revenue"])
+                gp = get_col(piv, ["GrossProfit"])
+                op_inc = get_col(piv, ["OperatingIncome"])
+                net_inc = get_col(piv, ["IncomeAfterTaxes", "NetIncome"])
+                eps = get_col(piv, ["EPS"])
+
+                # 單季數據
+                if not rev.empty and pd.notna(rev.iloc[-1]) and rev.iloc[-1] != 0:
+                    r_last = rev.iloc[-1]
+                    if not gp.empty and pd.notna(gp.iloc[-1]):
+                        res["q_gm"] = (gp.iloc[-1] / r_last) * 100
+                    if not op_inc.empty and pd.notna(op_inc.iloc[-1]):
+                        res["q_opm"] = (op_inc.iloc[-1] / r_last) * 100
+                    if not net_inc.empty and pd.notna(net_inc.iloc[-1]):
+                        res["q_npm"] = (net_inc.iloc[-1] / r_last) * 100
+                if not eps.empty and pd.notna(eps.iloc[-1]):
+                    res["q_eps"] = float(eps.iloc[-1])
+
+                # 該年度累計數據（加總該年度已公布各季金額，算加權平均三率與累計 EPS）
+                piv_dt = piv.copy()
+                piv_dt.index = pd.to_datetime(piv_dt.index)
+                yr_mask = piv_dt.index.year == yr
+
+                if not rev.empty and yr_mask.any():
+                    rev_yr = rev[yr_mask].sum()
+                    if rev_yr != 0:
+                        if not gp.empty:
+                            res["cum_gm"] = (gp[yr_mask].sum() / rev_yr) * 100
+                        if not op_inc.empty:
+                            res["cum_opm"] = (op_inc[yr_mask].sum() / rev_yr) * 100
+                        if not net_inc.empty:
+                            res["cum_npm"] = (net_inc[yr_mask].sum() / rev_yr) * 100
+                if not eps.empty and yr_mask.any():
+                    res["cum_eps"] = float(eps[yr_mask].sum())
+    except Exception:
+        pass
+
+    # 若 FinMind 無單季數據，使用 Yahoo Finance 數據備援
+    if res["q_gm"] is None and info_dict.get("grossMargins"):
+        res["q_gm"] = info_dict.get("grossMargins") * 100
+    if res["q_opm"] is None and info_dict.get("operatingMargins"):
+        res["q_opm"] = info_dict.get("operatingMargins") * 100
+    if res["q_npm"] is None and info_dict.get("profitMargins"):
+        res["q_npm"] = info_dict.get("profitMargins") * 100
+
+    # 計算股本與每股淨值 (BVPS)
+    try:
+        if not df_bs.empty:
+            if not res["cap_b"]:
+                cap_rows = df_bs[df_bs["type"].str.contains("OrdinaryShare|CapitalStock|普通股股本|股本", case=False, na=False)]
+                if not cap_rows.empty:
+                    latest_cap = float(cap_rows.sort_values("date").iloc[-1]["value"])
+                    if latest_cap > 0:
+                        res["cap_b"] = latest_cap / 1e8
+
+            if not res["bvps"] and res["cap_b"] and res["cap_b"] > 0:
+                eq_rows = df_bs[df_bs["type"].str.contains("EquityAttributableToOwnersOfParent|TotalEquity|權益總額|權益總計", case=False, na=False)]
+                if not eq_rows.empty:
+                    latest_eq = float(eq_rows.sort_values("date").iloc[-1]["value"])
+                    shares = (res["cap_b"] * 1e8) / 10.0
+                    if shares > 0 and latest_eq > 0:
+                        res["bvps"] = latest_eq / shares
+    except Exception:
+        pass
+
+    if not res["cap_b"] or res["cap_b"] <= 0:
+        mkt_cap = info_dict.get("marketCap")
+        shares_out = info_dict.get("sharesOutstanding") or info_dict.get("impliedSharesOutstanding")
+        if mkt_cap and mkt_cap > 0 and latest_close > 0:
+            res["cap_b"] = ((mkt_cap / latest_close) * 10) / 1e8
+        elif shares_out and shares_out > 0:
+            res["cap_b"] = (shares_out * 10) / 1e8
+
+    if not res["bvps"]:
+        pb = info_dict.get("priceToBook")
+        if pb and pb > 0 and latest_close > 0:
+            res["bvps"] = latest_close / pb
+
+    return res
+
 # 4. 載入股價數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
     try:
@@ -200,60 +306,54 @@ with tab1:
 # ================= TAB 2: 基本面 & 歷年本益比查詢 =================
 with tab2:
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
-    capital_billion = preset_cap if preset_cap > 0 else None
-
     try:
         df_fin, df_bs = get_fundamental_history(stock_id)
-        if not capital_billion and not df_bs.empty:
-            cap_rows = df_bs[df_bs["type"].str.contains("OrdinaryShare|CapitalStock|普通股股本|股本", case=False, na=False)]
-            if not cap_rows.empty:
-                latest_cap = float(cap_rows.sort_values("date").iloc[-1]["value"])
-                if latest_cap > 0:
-                    capital_billion = latest_cap / 1e8
     except Exception:
         pass
 
-    if not capital_billion or capital_billion <= 0:
-        mkt_cap = info_dict.get("marketCap")
-        shares_out = info_dict.get("sharesOutstanding") or info_dict.get("impliedSharesOutstanding")
-        if mkt_cap and mkt_cap > 0 and latest_close > 0:
-            capital_billion = ((mkt_cap / latest_close) * 10) / 1e8
-        elif shares_out and shares_out > 0:
-            capital_billion = (shares_out * 10) / 1e8
+    qm = parse_quarterly_metrics(df_fin, df_bs, info_dict, latest_close, preset_cap)
 
-    st.markdown("**📌 規模與估值倍數**")
-    f0_1, f0_2 = st.columns(2)
-    f0_1.metric("股本（普通股）", f"{capital_billion:.2f} 億元" if (capital_billion and capital_billion > 0) else "N/A")
+    # 1. 最新單季財報表現
+    st.markdown(f"**📌 {qm['q_label']} 獲利能力**")
+    q1, q2 = st.columns(2)
+    q1.metric("單季毛利率", f"{qm['q_gm']:.1f}%" if qm['q_gm'] is not None else "N/A")
+    q2.metric("單季營益率", f"{qm['q_opm']:.1f}%" if qm['q_opm'] is not None else "N/A")
+
+    q3, q4 = st.columns(2)
+    q3.metric("單季稅後淨利率", f"{qm['q_npm']:.1f}%" if qm['q_npm'] is not None else "N/A")
+    q4.metric("單季 EPS", f"{qm['q_eps']:.2f} 元" if qm['q_eps'] is not None else "N/A")
+
+    # 2. 本年度累計財報表現
+    st.divider()
+    st.markdown(f"**📌 {qm['cum_label']} 獲利能力**")
+    c1, c2 = st.columns(2)
+    c1.metric("累計平均毛利率", f"{qm['cum_gm']:.1f}%" if qm['cum_gm'] is not None else "N/A")
+    c2.metric("累計平均營益率", f"{qm['cum_opm']:.1f}%" if qm['cum_opm'] is not None else "N/A")
+
+    c3, c4 = st.columns(2)
+    c3.metric("累計稅後淨利率", f"{qm['cum_npm']:.1f}%" if qm['cum_npm'] is not None else "N/A")
+    c4.metric("累計 EPS", f"{qm['cum_eps']:.2f} 元" if qm['cum_eps'] is not None else "N/A")
+
+    # 3. 規模、淨值與估值倍數
+    st.divider()
+    st.markdown("**📌 規模、淨值與估值倍數**")
+    v1, v2 = st.columns(2)
+    v1.metric("每股淨值 (BVPS)", f"{qm['bvps']:.2f} 元" if qm['bvps'] else "N/A")
     pb = info_dict.get("priceToBook")
-    f0_2.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
+    v2.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
 
-    f1, f2 = st.columns(2)
+    v3, v4 = st.columns(2)
+    v3.metric("股本（普通股）", f"{qm['cap_b']:.2f} 億元" if (qm['cap_b'] and qm['cap_b'] > 0) else "N/A")
+    div_yield = info_dict.get("dividendYield")
+    v4.metric("現金殖利率", f"{div_yield:.2f}%" if div_yield else "N/A")
+
+    v5, v6 = st.columns(2)
     pe = info_dict.get("trailingPE")
     fwd_pe = info_dict.get("forwardPE")
-    f1.metric("本益比 (PE)", f"{pe:.1f} 倍" if (pe and 0 < pe < 200) else "N/A")
-    f2.metric("預估本益比 (Fwd PE)", f"{fwd_pe:.1f} 倍" if (fwd_pe and 0 < fwd_pe < 200) else "N/A (無有效預估)")
+    v5.metric("本益比 (PE)", f"{pe:.1f} 倍" if (pe and 0 < pe < 200) else "N/A")
+    v6.metric("預估本益比 (Fwd PE)", f"{fwd_pe:.1f} 倍" if (fwd_pe and 0 < fwd_pe < 200) else "N/A (無有效預估)")
 
-    st.divider()
-    st.markdown("**📌 獲利與成長能力**")
-    f3, f4 = st.columns(2)
-    gm = info_dict.get("grossMargins")
-    opm = info_dict.get("operatingMargins")
-    f3.metric("毛利率", f"{gm*100:.1f}%" if gm else "N/A")
-    f4.metric("營業利益率", f"{opm*100:.1f}%" if opm else "N/A")
-
-    f5, f6 = st.columns(2)
-    npm = info_dict.get("profitMargins")
-    roe = info_dict.get("returnOnEquity")
-    f5.metric("稅後淨利率", f"{npm*100:.1f}%" if npm else "N/A")
-    f6.metric("股東權益報酬率 (ROE)", f"{roe*100:.1f}%" if roe else "N/A")
-
-    f7, f8 = st.columns(2)
-    div_yield = info_dict.get("dividendYield")
-    rev_g = info_dict.get("revenueGrowth")
-    f7.metric("現金殖利率", f"{div_yield:.2f}%" if div_yield else "N/A")
-    f8.metric("近期營收年增率", f"{rev_g*100:.1f}%" if rev_g else "N/A")
-
-    # -------- 歷年最高股價與本益比區間查詢器 --------
+    # 4. 歷年最高股價與本益比區間查詢器
     st.divider()
     st.markdown("**📅 歷年最高股價與本益比（PE）區間查詢**")
 
