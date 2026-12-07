@@ -15,12 +15,26 @@ st.set_page_config(page_title="我的台股隨身儀表板", page_icon="📱", l
 
 st.markdown("""
     <style>
-    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
+    .block-container { padding-top: 1.1rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
     div[data-testid="stMetricValue"] { font-size: 1.35rem; }
+    .tv-card {
+        background: #f8f9fa;
+        border: 1px solid #e0e3eb;
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin-bottom: 10px;
+    }
     </style>
 """, unsafe_allow_html=True)
 
-st.markdown("### 📱 我的台股隨身決策儀表板")
+# 頂部標題與盤中一鍵即時重整按鈕
+top_c1, top_c2 = st.columns([0.72, 0.28])
+with top_c1:
+    st.markdown("### 📱 台股隨身決策儀表板")
+with top_c2:
+    if st.button("🔄 更新報價", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
 
 # 2. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
 default_stocks = {
@@ -36,12 +50,12 @@ selected_option = st.selectbox("👇 點擊切換追蹤股票：", list(default_
 if default_stocks[selected_option][0] == "CUSTOM":
     col_in1, col_in2 = st.columns(2)
     with col_in1:
-        stock_id = st.text_input("股票代號（如 3231）：", "3231").strip()
+        stock_id = st.text_input("股票代號（如 2330）：", "2330").strip()
         market_suffix = st.selectbox("市場別：", [".TW (上市)", ".TWO (上櫃)"]).split(" ")[0]
     with col_in2:
-        stock_name = st.text_input("股票名稱（如 緯創）：", "緯創").strip()
-        my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=71.8, step=0.5)
-    industry_kw = st.text_input("產業新聞關鍵字：", "AI伺服器").strip()
+        stock_name = st.text_input("股票名稱（如 台積電）：", "台積電").strip()
+        my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=0.0, step=0.5)
+    industry_kw = st.text_input("產業新聞關鍵字：", "半導體 AI").strip()
     preset_cap = 0.0
 else:
     stock_id, stock_name, market_suffix, default_cost, industry_kw, preset_cap = default_stocks[selected_option]
@@ -49,7 +63,14 @@ else:
 
 ticker_symbol = f"{stock_id}{market_suffix}"
 
-# 3. 資料抓取函式
+# 3. 資料抓取函式（日內報價快取 60 秒以支援盤中即時查看）
+@st.cache_data(ttl=60)
+def get_realtime_quote(ticker):
+    stock = yf.Ticker(ticker)
+    intra = stock.history(period="5d", interval="5m")
+    daily_5d = stock.history(period="5d", interval="1d")
+    return intra, daily_5d
+
 @st.cache_data(ttl=1800)
 def get_stock_data(ticker, period_years="10y"):
     stock = yf.Ticker(ticker)
@@ -98,12 +119,12 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
         {{
           "面向": "例如：營收財報 / 產業趨勢 / 政策風險 / 客戶訂單",
           "最新動態摘要": "將同類新聞濃縮成一句精準重點（25字以內）",
-          "多空解讀": "🟢 利多 / 🟡 中性 / 🔴 利空",
+          "多空解讀": "🔴 利多 / 🟡 中性 / 🟢 利空",
           "對股價實質影響": "說明是短線情緒波動，還是2027年實質獲利動能（30字以內）"
         }}
       ]
     }}
-    請產出 4 到 5 筆最具代表性的 table_rows，去除重複或無關的雜訊新聞。
+    請產出 4 到 5 筆最具代表性的 table_rows，去除重複或無關的雜訊新聞。（注意：請依台股習慣，利多用 🔴 紅燈、利空用 🟢 綠燈）
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -112,8 +133,80 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
 
+@st.cache_data(ttl=3600)
+def analyze_global_events_with_ai(api_key, raw_global_news):
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
+    你是一位專門為台股投資人整理晨間國際重點的財經編輯。請從以下今日與近期國際新聞標題中，挑選出最可能影響股市與科技投資的 4 到 5 件國際大事，用「極簡、白話、好讀」的方式整理。
+
+    【近期國際新聞列表】：
+    {raw_global_news}
+
+    請嚴格以 JSON 格式回傳（不要包含 markdown 標記 ```json），格式如下：
+    {{
+      "market_mood": "一句話總結今日全球市場風向（25字以內）",
+      "events": [
+        {{
+          "title": "事件精簡標題（15字以內）",
+          "impact_tag": "🔴 偏多刺激 / 🟢 偏空警戒 / 🟡 中性觀察",
+          "summary": "一句白話說明發生什麼事及對台股/科技股的影響（35字以內）"
+        }}
+      ]
+    }}
+    """
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+    )
+    clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
+    return json.loads(clean_text)
+
+def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
+    """繪製像電視看盤軟體一樣的迷你紅K棒 / 綠(黑)K棒 SVG 圖示"""
+    total_range = high_p - low_p
+    if total_range <= 0:
+        # 一字線（漲停或跌停鎖死）
+        color = "#d32f2f" if close_p >= open_p else "#2e7d32"
+        return f"""
+        <svg width="26" height="46" viewBox="0 0 26 46" style="vertical-align:middle;">
+            <rect x="4" y="21" width="18" height="4" fill="{color}" rx="1"/>
+        </svg>
+        """
+
+    # 座標映射：y=4 為最高點，y=42 為最低點（共 38px 高度）
+    def to_y(val):
+        return 4 + ((high_p - val) / total_range) * 38
+
+    y_high = to_y(high_p)
+    y_low = to_y(low_p)
+    y_open = to_y(open_p)
+    y_close = to_y(close_p)
+
+    body_top = min(y_open, y_close)
+    body_height = max(abs(y_close - y_open), 3.0)  # 實體最小高度 3px 確保十字線也清楚
+
+    if close_p > open_p:
+        color = "#d32f2f"  # 台股紅K棒
+        label = "紅K"
+    elif close_p < open_p:
+        color = "#2e7d32"  # 台股綠(黑)K棒
+        label = "綠K"
+    else:
+        color = "#616161"  # 平盤十字
+        label = "平盤"
+
+    return f"""
+    <div style="display:inline-flex; flex-direction:column; align-items:center; justify-content:center; margin-right:8px;">
+        <svg width="26" height="46" viewBox="0 0 26 46">
+            <line x1="13" y1="{y_high:.1f}" x2="13" y2="{y_low:.1f}" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>
+            <rect x="6" y="{body_top:.1f}" width="14" height="{body_height:.1f}" fill="{color}" rx="1.5"/>
+        </svg>
+        <span style="font-size:10px; font-weight:700; color:{color}; line-height:1;">{label}</span>
+    </div>
+    """
+
 def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
-    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標（含原始數值供趨勢分析）"""
+    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
@@ -124,7 +217,6 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
         "eps": "N/A", "q_eps": "N/A",
         "cap_b": f"{preset_cap:.2f}億" if preset_cap > 0 else "N/A",
         "bvps": "N/A",
-        # 原始數值供自動趨勢判讀
         "num_yoy": None, "num_gm": None, "num_q_gm": None,
         "num_opm": None, "num_q_opm": None, "num_eps": None, "num_q_eps": None
     }
@@ -150,7 +242,6 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
             net_inc = get_col(piv, ["IncomeAfterTaxes", "NetIncome"])
             eps = get_col(piv, ["EPS"])
 
-            # 1. 最新單季（全資料表最後一季）
             if not piv.empty:
                 last_dt = piv.index[-1]
                 last_q = (last_dt.month - 1) // 3 + 1
@@ -171,7 +262,6 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                     out["q_eps"] = f"{float(eps.iloc[-1]):.2f}元"
                     out["num_q_eps"] = float(eps.iloc[-1])
 
-            # 2. 指定查詢年度
             yr_df = piv[piv.index.year == target_year]
             if not yr_df.empty:
                 q_count = len(yr_df)
@@ -209,7 +299,6 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     except Exception:
         pass
 
-    # 3. 該年度資產負債表（股本與每股淨值）
     try:
         if not df_bs.empty:
             bs_dt = df_bs.copy()
@@ -266,10 +355,7 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     return out
 
 def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min_num, pe_max_num, pb_now):
-    """根據財報數據與歷史 PE 區間，自動生成基本面狀態與趨勢分析"""
     bullets = []
-
-    # 1. 營收與成長動能
     yoy = yr_data.get("num_yoy")
     if yoy is not None:
         if yoy >= 20:
@@ -279,9 +365,8 @@ def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min
         else:
             bullets.append(f"**營收動能放緩：** {yr_data['period_tag']}營收年減 **{yoy:.1f}%**，須持續追蹤後續接單回溫狀況。")
 
-    # 2. 獲利結構趨勢（對比最新單季 vs 年度累計）
     q_opm, yr_opm = yr_data.get("num_q_opm"), yr_data.get("num_opm")
-    q_gm, yr_gm = yr_data.get("num_q_gm"), yr_data.get("num_gm")
+    q_gm = yr_data.get("num_q_gm")
     q_eps = yr_data.get("num_q_eps")
     if q_opm is not None and yr_opm is not None:
         if q_opm > yr_opm + 0.5:
@@ -293,7 +378,6 @@ def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min
     elif q_eps is not None:
         bullets.append(f"**最新單季獲利：** {yr_data['latest_q_tag']}單季 EPS 為 **{q_eps:.2f} 元**。")
 
-    # 3. 估值位階判讀
     if pe_now and 0 < pe_now < 200 and pe_min_num and pe_max_num and pe_max_num > pe_min_num:
         pos = (pe_now - pe_min_num) / (pe_max_num - pe_min_num)
         if pos <= 0.3:
@@ -311,15 +395,11 @@ def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min
     return "\n".join([f"• {b}" for b in bullets])
 
 def build_chip_summary(pivot_inst, margin_df):
-    """根據三大法人買賣超與融資餘額走勢，自動生成籌碼狀態與趨勢分析"""
     bullets = []
-
     if not pivot_inst.empty:
         total_daily = pivot_inst.sum(axis=1)
         net_5d = total_daily.tail(5).sum()
         net_20d = total_daily.tail(20).sum()
-
-        # 找出近 20 日買超/賣超主力法人
         sum_by_inst = pivot_inst.tail(20).sum()
         top_buyer = sum_by_inst.idxmax()
         top_buyer_val = sum_by_inst.max()
@@ -327,13 +407,13 @@ def build_chip_summary(pivot_inst, margin_df):
         top_seller_val = sum_by_inst.min()
 
         if net_5d > 0 and net_20d > 0:
-            status = "🟢 短線與波段同步偏多（法人持續吸籌）"
+            status = "🔴 短線與波段同步偏多（法人持續吸籌）"
         elif net_5d > 0 and net_20d <= 0:
             status = "🟡 波段調節後短線轉買（籌碼初步止穩）"
         elif net_5d <= 0 and net_20d > 0:
             status = "🟡 波段偏多但短線遇獲利調節（高檔震盪）"
         else:
-            status = "🔴 短線與波段同步偏弱（法人連續站在賣方）"
+            status = "🟢 短線與波段同步偏弱（法人連續站在賣方）"
 
         bullets.append(f"**法人總體動向：** {status}。近 5 日三大法人合計 **{net_5d:+,.0f} 張**，近 20 日累計 **{net_20d:+,.0f} 張**。")
 
@@ -361,13 +441,14 @@ def build_chip_summary(pivot_inst, margin_df):
         return "目前暫無足夠的近期法人與融資序列資料可供判讀。"
     return "\n".join([f"• {b}" for b in bullets])
 
-# 4. 載入股價數據
-with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
+# 4. 載入股價與盤中即時數據
+with st.spinner(f"正在載入 {stock_id} {stock_name} 最新即時盤勢..."):
     try:
         hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
         if hist_df.empty and market_suffix == ".TW":
             ticker_symbol = f"{stock_id}.TWO"
             hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
+        intra_df, daily_5d = get_realtime_quote(ticker_symbol)
     except Exception as e:
         st.error(f"資料載入失敗，請確認代號是否正確：{e}")
         st.stop()
@@ -376,31 +457,93 @@ if hist_df.empty:
     st.warning("查無交易資料，請確認股票代號或市場別。")
     st.stop()
 
-# 5. 頂部即時行情與個人損益卡片
-latest_close = hist_df["Close"].iloc[-1]
-prev_close = hist_df["Close"].iloc[-2]
+# 5. 計算每日即時開盤狀況（結合 5 分鐘盤中資料與日線資料）
+prev_close = float(hist_df["Close"].iloc[-2]) if len(hist_df) >= 2 else float(hist_df["Open"].iloc[-1])
+today_open = float(hist_df["Open"].iloc[-1])
+today_high = float(hist_df["High"].iloc[-1])
+today_low = float(hist_df["Low"].iloc[-1])
+latest_close = float(hist_df["Close"].iloc[-1])
+today_vol_lots = int(hist_df["Volume"].iloc[-1] / 1000)
+quote_time_str = hist_df.index[-1].strftime("%m/%d 收盤")
+
+if not intra_df.empty:
+    intra_dates = intra_df.index.date
+    latest_day = intra_dates[-1]
+    today_intra = intra_df[intra_dates == latest_day]
+    if not today_intra.empty:
+        today_open = float(today_intra["Open"].iloc[0])
+        today_high = max(today_high, float(today_intra["High"].max()))
+        today_low = min(today_low, float(today_intra["Low"].min()))
+        latest_close = float(today_intra["Close"].iloc[-1])
+        quote_time_str = today_intra.index[-1].strftime("%m/%d %H:%M 即時")
+        if not daily_5d.empty and len(daily_5d) >= 2:
+            prev_close = float(daily_5d["Close"].iloc[-2])
+
 change = latest_close - prev_close
-change_pct = (change / prev_close) * 100
+change_pct = (change / prev_close) * 100 if prev_close > 0 else 0.0
 
-st.divider()
-m_col1, m_col2 = st.columns(2)
-m_col1.metric("最新收盤價", f"{latest_close:.2f} 元", f"{change:+.2f} ({change_pct:+.2f}%)")
-m_col2.metric("今日成交量", f"{int(hist_df['Volume'].iloc[-1] / 1000):,} 張")
+# 台股標準配色：紅漲、綠跌、灰平盤
+if change > 0:
+    tw_color = "#d32f2f"
+    arrow_icon = "▲"
+elif change < 0:
+    tw_color = "#2e7d32"
+    arrow_icon = "▼"
+else:
+    tw_color = "#424242"
+    arrow_icon = "▬"
 
+kbar_svg = render_tw_kbar_svg(today_open, today_high, today_low, latest_close)
+
+# 6. 電視看盤風格「每日即時開盤狀況」主卡片（紅漲綠跌 + 迷你紅K/綠K棒）
+st.markdown(f"""
+<div class="tv-card">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <span style="font-size:15px; font-weight:700; color:#1e293b;">📺 {stock_id} {stock_name} 即時盤況</span>
+        <span style="font-size:11px; color:#64748b; background:#e2e8f0; padding:2px 7px; border-radius:10px;">🕒 {quote_time_str}</span>
+    </div>
+    <div style="display:flex; align-items:center; justify-content:space-between;">
+        <div style="display:flex; align-items:center;">
+            {kbar_svg}
+            <div>
+                <div style="font-size:28px; font-weight:800; color:{tw_color}; line-height:1.1;">
+                    {latest_close:.2f} <span style="font-size:13px; font-weight:600;">元</span>
+                </div>
+                <div style="font-size:14px; font-weight:700; color:{tw_color}; margin-top:2px;">
+                    {arrow_icon} {change:+.2f} ({change_pct:+.2f}%)
+                </div>
+            </div>
+        </div>
+        <div style="text-align:right; font-size:12px; color:#334155; line-height:1.55;">
+            <div>開盤：<b>{today_open:.2f}</b></div>
+            <div>最高：<b style="color:#d32f2f;">{today_high:.2f}</b></div>
+            <div>最低：<b style="color:#2e7d32;">{today_low:.2f}</b></div>
+            <div>成交：<b>{today_vol_lots:,} 張</b></div>
+        </div>
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+# 個人持股損益條（同樣採用台股紅賺綠賠配色）
 if my_cost > 0:
     profit_pct = ((latest_close - my_cost) / my_cost) * 100
-    needed_gain = ((my_cost - latest_close) / latest_close) * 100 if latest_close < my_cost else 0.0
-    m_col3, m_col4 = st.columns(2)
-    m_col3.metric("目前帳面報酬率", f"{profit_pct:+.2f}%", f"成本 {my_cost:.1f} 元", delta_color="normal")
-    if needed_gain > 0:
-        m_col4.metric("距離解套需上漲", f"+{needed_gain:.2f}%", f"差價 {my_cost - latest_close:.2f} 元", delta_color="inverse")
+    diff_per_share = latest_close - my_cost
+    p_color = "#d32f2f" if diff_per_share >= 0 else "#2e7d32"
+    if diff_per_share >= 0:
+        status_txt = f"🎉 已獲利解套（每股賺 +{diff_per_share:.2f} 元）"
     else:
-        m_col4.metric("持股狀態", "已獲利解套 🎉", f"每股賺 {latest_close - my_cost:.2f} 元")
+        needed_gain = ((my_cost - latest_close) / latest_close) * 100
+        status_txt = f"距解套需漲 +{needed_gain:.1f}%（差 {abs(diff_per_share):.2f} 元）"
 
-st.divider()
+    st.markdown(f"""
+    <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:8px 12px; margin-bottom:8px; font-size:13px;">
+        <span>帳面損益：<b style="color:{p_color}; font-size:15px;">{profit_pct:+.2f}%</b></span>
+        <span style="color:#475569;">{status_txt}</span>
+    </div>
+    """, unsafe_allow_html=True)
 
-# 6. 四大分頁
-tab1, tab2, tab3, tab4 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業分析"])
+# 7. 五大主分頁（新增第 5 分頁：🌍 國際大事）
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業", "🌍 國際大事"])
 
 # ================= TAB 1: 技術面 =================
 with tab1:
@@ -446,7 +589,7 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-# ================= TAB 2: 基本面（全螢幕貼合雙表格 + 趨勢總結分析） =================
+# ================= TAB 2: 基本面 =================
 with tab2:
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
     try:
@@ -463,7 +606,6 @@ with tab2:
 
     yr_data = get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, selected_year)
 
-    # 計算選定年度最高股價與 PE 區間
     year_prices = hist_years_df[hist_years_df.index.year == selected_year]
     max_price_str, min_price_str = "N/A", "N/A"
     pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
@@ -523,11 +665,9 @@ with tab2:
     pb_now = info_dict.get("priceToBook")
     div_now = info_dict.get("dividendYield")
 
-    # 基本面狀態與趨勢總結卡片
     fund_summary = build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min_num, pe_max_num, pb_now)
     st.info(f"**🧭 {stock_name} 基本面狀態與趨勢分析**\n\n{fund_summary}")
 
-    # 表格 1：年度財報與基本面核心總表
     st.markdown(f"**📊 {yr_data['period_tag']} 財報與基本面總表**")
     fin_rows = [
         {"項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], yr_data["latest_q_tag"]: "—"},
@@ -541,7 +681,6 @@ with tab2:
     ]
     st.table(pd.DataFrame(fin_rows).set_index("項目"))
 
-    # 表格 2：年度股價區間與本益比估值對照表
     st.markdown(f"**📈 {selected_year} 年股價區間與本益比（PE）估值表**")
     val_rows = [
         {
@@ -564,7 +703,7 @@ with tab2:
     st.table(pd.DataFrame(val_rows))
     st.caption(pe_note)
 
-# ================= TAB 3: 籌碼面（含趨勢與目前狀態總結） =================
+# ================= TAB 3: 籌碼面 =================
 with tab3:
     try:
         df_inst, df_margin = get_chip_data(stock_id, days=45)
@@ -582,7 +721,6 @@ with tab3:
             margin_df.columns = ["日期", "融資餘額(張)"]
             margin_df.set_index("日期", inplace=True)
 
-        # 籌碼面狀態與趨勢總結卡片
         chip_summary = build_chip_summary(pivot_inst, margin_df)
         st.info(f"**🧭 {stock_name} 籌碼面狀態與趨勢分析**\n\n{chip_summary}")
 
@@ -603,11 +741,11 @@ with tab3:
     except Exception as e:
         st.warning(f"籌碼資料暫時無法取得：{e}")
 
-# ================= TAB 4: AI 即時產業與新聞結構化分析 =================
+# ================= TAB 4: AI 個股與產業分析 =================
 with tab4:
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
-        api_key = st.text_input("🔑 請輸入 Gemini API Key（設定於 Secrets 可免每次輸入）：", type="password")
+        api_key = st.text_input("🔑 請輸入 Gemini API Key（設定於 Secrets 可免每次輸入）：", type="password", key="api_key_tab4")
 
     stock_news = get_google_news(f"{stock_name} {stock_id} 股票", max_items=6)
     ind_news = get_google_news(f"{industry_kw} 產業 趨勢", max_items=5)
@@ -634,8 +772,51 @@ with tab4:
                 st.warning(f"AI 分析暫時發生錯誤，以下為您顯示原始新聞清單（錯誤原因：{e}）")
 
     elif not api_key:
-        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請在上方輸入金鑰，或至 Streamlit Cloud 的 Settings -> Secrets 設定，即可啟用「AI 自動整理分析表格」功能！")
+        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請設定於 Streamlit Secrets 以啟用 AI 分析功能。")
 
     with st.expander("📰 點擊展開原始新聞來源連結"):
         for item in all_news:
+            st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
+
+# ================= TAB 5: 今日及近期影響投資的國際大事精選 =================
+with tab5:
+    st.markdown("**🌍 今日與近期影響投資的國際大事精選**")
+    api_key_global = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key_global:
+        api_key_global = st.text_input("🔑 請輸入 Gemini API Key：", type="password", key="api_key_tab5")
+
+    macro_news = get_google_news("美股 聯準會 全球經濟 股市", max_items=6)
+    tech_geo_news = get_google_news("AI 晶片 關稅 國際財經 重大", max_items=6)
+    global_all = macro_news + tech_geo_news
+
+    if global_all and api_key_global:
+        g_raw_text = "\n".join([f"- {item.title} ({item.published})" for item in global_all])
+        with st.spinner("🌐 正在精選今日與近期全球重要財經大事..."):
+            try:
+                g_res = analyze_global_events_with_ai(api_key_global, g_raw_text)
+                st.info(f"**🧭 全球市場風向：** {g_res.get('market_mood', '')}")
+
+                for ev in g_res.get("events", []):
+                    tag = ev.get("impact_tag", "🟡 中性觀察")
+                    border_c = "#d32f2f" if "🔴" in tag else ("#2e7d32" if "🟢" in tag else "#f59e0b")
+                    st.markdown(f"""
+                    <div style="border-left: 4px solid {border_c}; background:#ffffff; border-top:1px solid #e2e8f0; border-right:1px solid #e2e8f0; border-bottom:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                            <span style="font-weight:700; font-size:14px; color:#1e293b;">{ev.get('title', '')}</span>
+                            <span style="font-size:11px; font-weight:700;">{tag}</span>
+                        </div>
+                        <div style="font-size:13px; color:#475569; line-height:1.45;">
+                            {ev.get('summary', '')}
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+            except Exception as e:
+                st.warning(f"國際大事整理暫時發生錯誤（{e}），以下為原始國際新聞：")
+                for item in global_all[:6]:
+                    st.markdown(f"• **[{item.title}]({item.link})**")
+    elif not api_key_global:
+        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`，請設定金鑰後即可自動產出精簡國際大事重點。")
+
+    with st.expander("📰 點擊展開原始國際財經新聞連結"):
+        for item in global_all:
             st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
