@@ -9,6 +9,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from google import genai
 import json
+import base64
 
 # 1. 手機直向螢幕最佳化設定
 st.set_page_config(page_title="我的台股隨身儀表板", page_icon="📱", layout="centered")
@@ -94,15 +95,8 @@ def get_taiwan_market_indices():
     return twii, twoii
 
 def render_mini_kbar(open_p, high_p, low_p, close_p, w=14, h=30):
-    """小型 K 棒 SVG（供大盤與櫃買指數卡片使用）"""
     total_r = high_p - low_p
-    if close_p > open_p:
-        c = "#d32f2f"
-    elif close_p < open_p:
-        c = "#2e7d32"
-    else:
-        c = "#616161"
-
+    c = "#d32f2f" if close_p > open_p else ("#2e7d32" if close_p < open_p else "#616161")
     if total_r <= 0:
         return f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="margin-right:6px;"><rect x="2" y="{h//2 - 2}" width="{w-4}" height="4" fill="{c}" rx="1"/></svg>'
 
@@ -121,7 +115,6 @@ def render_mini_kbar(open_p, high_p, low_p, close_p, w=14, h=30):
     )
 
 def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
-    """電視看盤風格迷你紅K棒 / 綠(黑)K棒 SVG 圖示（單行緊湊格式）"""
     total_range = high_p - low_p
     if total_range <= 0:
         color = "#d32f2f" if close_p >= open_p else "#2e7d32"
@@ -189,30 +182,142 @@ market_row_html = (
 )
 st.markdown(market_row_html, unsafe_allow_html=True)
 
-# 4. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
-default_stocks = {
-    "8210 勤誠 (成本 750.0 元)": ("8210", "勤誠", ".TW", 750.0, "AI伺服器 液冷機櫃 GB300", 12.06),
-    "2374 佳能 (成本 71.0 元)":  ("2374", "佳能", ".TW", 71.0,  "機器人視覺 車載鏡頭 光學", 28.82),
-    "3032 偉訓 (成本 71.8 元)":  ("3032", "偉訓", ".TW", 71.8,  "AI電源 水冷機櫃 散熱", 11.24),
-    "4585 達明 (成本 311.0 元)": ("4585", "達明", ".TW", 311.0, "協作機器人 人形機器人 Physical AI", 11.42),
-    "🔍 自訂查詢其他台股...":    ("CUSTOM", "", ".TW", 0.0, "AI伺服器", 0.0)
-}
+# 4. 自選股清單管理系統（支援新增、刪除、修改成本與網址書籤同步保存）
+DEFAULT_WATCHLIST = [
+    {"id": "8210", "name": "勤誠", "market": ".TW", "cost": 750.0, "kw": "AI伺服器 液冷機櫃 GB300", "cap": 12.06},
+    {"id": "2374", "name": "佳能", "market": ".TW", "cost": 71.0,  "kw": "機器人視覺 車載鏡頭 光學", "cap": 28.82},
+    {"id": "3032", "name": "偉訓", "market": ".TW", "cost": 71.8,  "kw": "AI電源 水冷機櫃 散熱", "cap": 11.24},
+    {"id": "4585", "name": "達明", "market": ".TW", "cost": 311.0, "kw": "協作機器人 人形機器人 Physical AI", "cap": 11.42},
+]
 
-selected_option = st.selectbox("👇 點擊切換追蹤股票：", list(default_stocks.keys()))
+def sync_watchlist_to_url(wl):
+    try:
+        raw = json.dumps(wl, ensure_ascii=False, separators=(",", ":"))
+        encoded = base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii")
+        st.query_params["wl"] = encoded
+    except Exception:
+        pass
 
-if default_stocks[selected_option][0] == "CUSTOM":
+if "watchlist" not in st.session_state:
+    loaded_wl = None
+    if "wl" in st.query_params:
+        try:
+            decoded = base64.urlsafe_b64decode(st.query_params["wl"].encode("ascii")).decode("utf-8")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, list) and len(parsed) > 0:
+                loaded_wl = parsed
+        except Exception:
+            loaded_wl = None
+    st.session_state.watchlist = loaded_wl if loaded_wl else [dict(item) for item in DEFAULT_WATCHLIST]
+
+watchlist = st.session_state.watchlist
+
+# 建立下拉選單項目
+option_labels = []
+for item in watchlist:
+    cost_txt = f" (成本 {item['cost']:.1f} 元)" if item["cost"] > 0 else " (觀察中)"
+    option_labels.append(f"{item['id']} {item['name']}{cost_txt}")
+option_labels.append("🔍 臨時查詢其他台股...")
+
+selected_idx = st.selectbox(
+    "👇 點擊切換追蹤股票：",
+    range(len(option_labels)),
+    format_func=lambda i: option_labels[i]
+)
+
+# 自選股管理摺疊面板（平時收合不佔版面，點開可新增 / 刪除 / 修改成本 / 還原預設）
+with st.expander("⚙️ 管理自選股清單（新增／刪除／修改成本）"):
+    st.markdown("**➕ 新增自選股**")
+    add_c1, add_c2 = st.columns(2)
+    with add_c1:
+        new_id = st.text_input("股票代號（如 2330）：", key="wl_new_id").strip()
+        new_mkt = st.selectbox("市場別：", [".TW (上市)", ".TWO (上櫃)"], key="wl_new_mkt").split(" ")[0]
+    with add_c2:
+        new_name = st.text_input("股票名稱（如 台積電）：", key="wl_new_name").strip()
+        new_cost = st.number_input("買進成本（0為觀察股）：", min_value=0.0, value=0.0, step=0.5, key="wl_new_cost")
+    new_kw = st.text_input("產業新聞關鍵字（選填）：", value="AI 科技", key="wl_new_kw").strip()
+
+    if st.button("✅ 加入自選股清單", use_container_width=True):
+        if not new_id or not new_name:
+            st.warning("請輸入股票代號與股票名稱！")
+        elif any(x["id"] == new_id for x in watchlist):
+            st.warning(f"代號 {new_id} 已經在清單中囉！")
+        else:
+            watchlist.append({
+                "id": new_id,
+                "name": new_name,
+                "market": new_mkt,
+                "cost": float(new_cost),
+                "kw": new_kw if new_kw else new_name,
+                "cap": 0.0
+            })
+            st.session_state.watchlist = watchlist
+            sync_watchlist_to_url(watchlist)
+            st.success(f"已將 {new_id} {new_name} 加入清單！（更新瀏覽器書籤即可永久保留）")
+            st.rerun()
+
+    st.divider()
+    st.markdown("**📋 目前自選股管理（可直接修改成本或刪除）**")
+    for idx, item in enumerate(watchlist):
+        row_c1, row_c2, row_c3 = st.columns([0.42, 0.36, 0.22])
+        with row_c1:
+            st.markdown(f"<div style='padding-top:8px;font-size:14px;font-weight:700;'>{item['id']} {item['name']}</div>", unsafe_allow_html=True)
+        with row_c2:
+            updated_c = st.number_input(
+                "成本",
+                min_value=0.0,
+                value=float(item["cost"]),
+                step=0.5,
+                key=f"edit_cost_{item['id']}_{idx}",
+                label_visibility="collapsed"
+            )
+            if updated_c != float(item["cost"]):
+                watchlist[idx]["cost"] = float(updated_c)
+                st.session_state.watchlist = watchlist
+                sync_watchlist_to_url(watchlist)
+                st.rerun()
+        with row_c3:
+            if len(watchlist) > 1:
+                if st.button("🗑️ 刪除", key=f"del_wl_{item['id']}_{idx}", use_container_width=True):
+                    watchlist.pop(idx)
+                    st.session_state.watchlist = watchlist
+                    sync_watchlist_to_url(watchlist)
+                    st.rerun()
+            else:
+                st.caption("至少留1檔")
+
+    st.divider()
+    if st.button("🔄 復原為最初預設四檔（勤誠/佳能/偉訓/達明）", use_container_width=True):
+        st.session_state.watchlist = [dict(item) for item in DEFAULT_WATCHLIST]
+        if "wl" in st.query_params:
+            del st.query_params["wl"]
+        st.rerun()
+
+# 取得當前選擇的股票參數
+if selected_idx == len(watchlist):
     col_in1, col_in2 = st.columns(2)
     with col_in1:
-        stock_id = st.text_input("股票代號（如 2330）：", "2330").strip()
-        market_suffix = st.selectbox("市場別：", [".TW (上市)", ".TWO (上櫃)"]).split(" ")[0]
+        stock_id = st.text_input("股票代號（如 3231）：", "3231").strip()
+        market_suffix = st.selectbox("市場別：", [".TW (上市)", ".TWO (上櫃)"], key="tmp_mkt").split(" ")[0]
     with col_in2:
-        stock_name = st.text_input("股票名稱（如 台積電）：", "台積電").strip()
-        my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=0.0, step=0.5)
-    industry_kw = st.text_input("產業新聞關鍵字：", "半導體 AI").strip()
+        stock_name = st.text_input("股票名稱（如 緯創）：", "緯創").strip()
+        my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=0.0, step=0.5, key="tmp_cost")
+    industry_kw = st.text_input("產業新聞關鍵字：", "AI伺服器", key="tmp_kw").strip()
     preset_cap = 0.0
 else:
-    stock_id, stock_name, market_suffix, default_cost, industry_kw, preset_cap = default_stocks[selected_option]
-    my_cost = st.number_input(f"💰 {stock_name} 買進成本價（可手動微調）：", min_value=0.0, value=default_cost, step=0.5)
+    curr_item = watchlist[selected_idx]
+    stock_id = curr_item["id"]
+    stock_name = curr_item["name"]
+    market_suffix = curr_item["market"]
+    industry_kw = curr_item["kw"]
+    preset_cap = curr_item.get("cap", 0.0)
+    my_cost = st.number_input(
+        f"💰 {stock_name} 買進成本價（可手動微調）：",
+        min_value=0.0,
+        value=float(curr_item["cost"]),
+        step=0.5,
+        key=f"main_cost_{stock_id}"
+    )
 
 ticker_symbol = f"{stock_id}{market_suffix}"
 
