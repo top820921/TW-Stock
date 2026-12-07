@@ -115,14 +115,14 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
 def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
     """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
     out = {
-        "period_tag": f"{target_year} 全年",
+        "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
         "rev_b": "N/A", "rev_yoy": "N/A",
         "gm": "N/A", "q_gm": "N/A",
         "opm": "N/A", "q_opm": "N/A",
         "npm": "N/A", "q_npm": "N/A",
         "eps": "N/A", "q_eps": "N/A",
-        "cap_b": f"{preset_cap:.2f} 億" if preset_cap > 0 else "N/A",
+        "cap_b": f"{preset_cap:.2f}億" if preset_cap > 0 else "N/A",
         "bvps": "N/A"
     }
 
@@ -146,31 +146,30 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
             net_inc = get_col(piv, ["IncomeAfterTaxes", "NetIncome"])
             eps = get_col(piv, ["EPS"])
 
-            # 1. 最新單季（全資料表最後一季，作為即時對照）
+            # 1. 最新單季（全資料表最後一季）
             if not piv.empty:
                 last_dt = piv.index[-1]
                 last_q = (last_dt.month - 1) // 3 + 1
-                out["latest_q_tag"] = f"{last_dt.year} Q{last_q}"
+                out["latest_q_tag"] = f"{str(last_dt.year)[2:]}Q{last_q}單季"
                 r_last = rev.iloc[-1] if not rev.empty else None
                 if pd.notna(r_last) and r_last != 0:
                     if pd.notna(gp.iloc[-1]): out["q_gm"] = f"{(gp.iloc[-1] / r_last) * 100:.1f}%"
                     if pd.notna(op_inc.iloc[-1]): out["q_opm"] = f"{(op_inc.iloc[-1] / r_last) * 100:.1f}%"
                     if pd.notna(net_inc.iloc[-1]): out["q_npm"] = f"{(net_inc.iloc[-1] / r_last) * 100:.1f}%"
                 if not eps.empty and pd.notna(eps.iloc[-1]):
-                    out["q_eps"] = f"{float(eps.iloc[-1]):.2f} 元"
+                    out["q_eps"] = f"{float(eps.iloc[-1]):.2f}元"
 
             # 2. 指定查詢年度（整年度 4 季或已公布累計季別）
             yr_df = piv[piv.index.year == target_year]
             if not yr_df.empty:
                 q_count = len(yr_df)
                 max_q = (yr_df.index[-1].month - 1) // 3 + 1
-                out["period_tag"] = f"{target_year} 全年" if q_count >= 4 else f"{target_year} Q1~Q{max_q}"
+                out["period_tag"] = f"{target_year}全年" if q_count >= 4 else f"{target_year}Q1~Q{max_q}"
 
                 rev_yr = rev[yr_df.index].sum()
                 if pd.notna(rev_yr) and rev_yr > 0:
-                    out["rev_b"] = f"{rev_yr / 1e8:.2f} 億"
+                    out["rev_b"] = f"{rev_yr / 1e8:.2f}億"
 
-                    # 同期比營收成長率 (YoY)：比對前一年相同季別（例如 Q1~Q3 比去年 Q1~Q3）
                     prev_yr_df = piv[(piv.index.year == target_year - 1) & (piv.index.month.isin(yr_df.index.month))]
                     if not prev_yr_df.empty:
                         rev_prev = rev[prev_yr_df.index].sum()
@@ -188,7 +187,7 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                 if not eps.empty:
                     eps_yr = eps[yr_df.index].sum()
                     if pd.notna(eps_yr):
-                        out["eps"] = f"{float(eps_yr):.2f} 元"
+                        out["eps"] = f"{float(eps_yr):.2f}元"
     except Exception:
         pass
 
@@ -226,14 +225,14 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
             cap_val = (shares_out * 10) / 1e8
 
     if cap_val and cap_val > 0:
-        out["cap_b"] = f"{cap_val:.2f} 億"
+        out["cap_b"] = f"{cap_val:.2f}億"
 
     if not bvps_val:
         pb = info_dict.get("priceToBook")
         if pb and pb > 0 and latest_close > 0:
             bvps_val = latest_close / pb
     if bvps_val and bvps_val > 0:
-        out["bvps"] = f"{bvps_val:.2f} 元"
+        out["bvps"] = f"{bvps_val:.2f}元"
 
     return out
 
@@ -322,7 +321,7 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-# ================= TAB 2: 基本面（精簡雙表格 + 年份一鍵切換） =================
+# ================= TAB 2: 基本面（全螢幕貼合雙表格 + 年份一鍵切換） =================
 with tab2:
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
     try:
@@ -334,25 +333,24 @@ with tab2:
     hist_years_df.index = pd.to_datetime(hist_years_df.index).tz_localize(None)
     available_years = sorted(hist_years_df.index.year.unique().tolist(), reverse=True)
 
-    # 預設若今年尚未完整，優先讓使用者可一鍵切換 2026 / 2025 / 2024...
     default_idx = 1 if (len(available_years) > 1 and available_years[0] == datetime.now().year) else 0
-    selected_year = st.selectbox("📅 選擇查詢年度（同步切換財報與本益比區間）：", available_years, index=default_idx)
+    selected_year = st.selectbox("📅 選擇查詢年度（同步切換財報與 PE 區間）：", available_years, index=default_idx)
 
     yr_data = get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, selected_year)
 
-    # 表格 1：年度財報與基本面核心總表
+    # 表格 1：使用 st.table 讓手機直向直接完整顯示所有欄位、免左右滑動
     st.markdown(f"**📊 {yr_data['period_tag']} 財報與基本面總表**")
-    fin_table = pd.DataFrame([
-        {"財務項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], f"最新單季 ({yr_data['latest_q_tag']})": "—"},
-        {"財務項目": "營收年增率 (YoY)", yr_data["period_tag"]: yr_data["rev_yoy"], f"最新單季 ({yr_data['latest_q_tag']})": "—"},
-        {"財務項目": "毛利率", yr_data["period_tag"]: yr_data["gm"], f"最新單季 ({yr_data['latest_q_tag']})": yr_data["q_gm"]},
-        {"財務項目": "營業利益率", yr_data["period_tag"]: yr_data["opm"], f"最新單季 ({yr_data['latest_q_tag']})": yr_data["q_opm"]},
-        {"財務項目": "稅後淨利率", yr_data["period_tag"]: yr_data["npm"], f"最新單季 ({yr_data['latest_q_tag']})": yr_data["q_npm"]},
-        {"財務項目": "每股盈餘 (EPS)", yr_data["period_tag"]: yr_data["eps"], f"最新單季 ({yr_data['latest_q_tag']})": yr_data["q_eps"]},
-        {"財務項目": "普通股股本", yr_data["period_tag"]: yr_data["cap_b"], f"最新單季 ({yr_data['latest_q_tag']})": "—"},
-        {"財務項目": "每股淨值 (BVPS)", yr_data["period_tag"]: yr_data["bvps"], f"最新單季 ({yr_data['latest_q_tag']})": "—"},
-    ])
-    st.dataframe(fin_table, use_container_width=True, hide_index=True)
+    fin_rows = [
+        {"項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "營收年增", yr_data["period_tag"]: yr_data["rev_yoy"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "毛利率", yr_data["period_tag"]: yr_data["gm"], yr_data["latest_q_tag"]: yr_data["q_gm"]},
+        {"項目": "營益率", yr_data["period_tag"]: yr_data["opm"], yr_data["latest_q_tag"]: yr_data["q_opm"]},
+        {"項目": "淨利率", yr_data["period_tag"]: yr_data["npm"], yr_data["latest_q_tag"]: yr_data["q_npm"]},
+        {"項目": "EPS", yr_data["period_tag"]: yr_data["eps"], yr_data["latest_q_tag"]: yr_data["q_eps"]},
+        {"項目": "股本", yr_data["period_tag"]: yr_data["cap_b"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "每股淨值", yr_data["period_tag"]: yr_data["bvps"], yr_data["latest_q_tag"]: "—"},
+    ]
+    st.table(pd.DataFrame(fin_rows).set_index("項目"))
 
     # 計算選定年度最高股價與 PE 區間
     year_prices = hist_years_df[hist_years_df.index.year == selected_year]
@@ -365,8 +363,8 @@ with tab2:
         max_d = year_prices["High"].idxmax().strftime("%m/%d")
         min_p = year_prices["Low"].min()
         min_d = year_prices["Low"].idxmin().strftime("%m/%d")
-        max_price_str = f"{max_p:.2f} 元 ({max_d})"
-        min_price_str = f"{min_p:.2f} 元 ({min_d})"
+        max_price_str = f"{max_p:.1f}元 ({max_d})"
+        min_price_str = f"{min_p:.1f}元 ({min_d})"
 
         try:
             if not df_fin.empty:
@@ -387,9 +385,9 @@ with tab2:
                     )
                     valid_pe = merged[merged["ttm_eps"] > 0].copy()
                     if not valid_pe.empty:
-                        pe_max_str = f"{(valid_pe['High'] / valid_pe['ttm_eps']).max():.1f} 倍"
-                        pe_min_str = f"{(valid_pe['Low'] / valid_pe['ttm_eps']).min():.1f} 倍"
-                        pe_avg_str = f"{(valid_pe['Close'] / valid_pe['ttm_eps']).mean():.1f} 倍"
+                        pe_max_str = f"{(valid_pe['High'] / valid_pe['ttm_eps']).max():.1f}倍"
+                        pe_min_str = f"{(valid_pe['Low'] / valid_pe['ttm_eps']).min():.1f}倍"
+                        pe_avg_str = f"{(valid_pe['Close'] / valid_pe['ttm_eps']).mean():.1f}倍"
                     elif (merged["ttm_eps"] <= 0).any():
                         pe_max_str = pe_min_str = pe_avg_str = "虧損無PE"
                         pe_note = f"※ {selected_year} 年滾動四季 EPS 為負值，故不計算本益比。"
@@ -399,9 +397,9 @@ with tab2:
         if pe_max_str == "N/A":
             curr_eps = info_dict.get("trailingEps")
             if curr_eps and curr_eps > 0:
-                pe_max_str = f"{(max_p / curr_eps):.1f} 倍"
-                pe_min_str = f"{(min_p / curr_eps):.1f} 倍"
-                pe_avg_str = f"{(year_prices['Close'].mean() / curr_eps):.1f} 倍"
+                pe_max_str = f"{(max_p / curr_eps):.1f}倍"
+                pe_min_str = f"{(min_p / curr_eps):.1f}倍"
+                pe_avg_str = f"{(year_prices['Close'].mean() / curr_eps):.1f}倍"
                 pe_note = "※ 新掛牌股缺乏完整四季歷史季報，暫以最新近四季 EPS 估算。"
 
     pe_now = info_dict.get("trailingPE")
@@ -409,27 +407,27 @@ with tab2:
     pb_now = info_dict.get("priceToBook")
     div_now = info_dict.get("dividendYield")
 
-    # 表格 2：年度股價區間與本益比估值對照表
+    # 表格 2：同樣使用 st.table 讓手機直向直接完整顯示左右兩欄
     st.markdown(f"**📈 {selected_year} 年股價區間與本益比（PE）估值表**")
-    val_table = pd.DataFrame([
+    val_rows = [
         {
-            f"{selected_year} 年歷史區間": f"最高價：{max_price_str}",
-            "目前即時估值": f"本益比 (PE)：{pe_now:.1f} 倍" if (pe_now and 0 < pe_now < 200) else "本益比 (PE)：N/A"
+            f"{selected_year}歷史區間": f"最高價：{max_price_str}",
+            "目前即時估值": f"本益比：{pe_now:.1f}倍" if (pe_now and 0 < pe_now < 200) else "本益比：N/A"
         },
         {
-            f"{selected_year} 年歷史區間": f"最低價：{min_price_str}",
-            "目前即時估值": f"預估 PE：{fwd_pe_now:.1f} 倍" if (fwd_pe_now and 0 < fwd_pe_now < 200) else "預估 PE：N/A (無有效預估)"
+            f"{selected_year}歷史區間": f"最低價：{min_price_str}",
+            "目前即時估值": f"預估PE：{fwd_pe_now:.1f}倍" if (fwd_pe_now and 0 < fwd_pe_now < 200) else "預估PE：N/A"
         },
         {
-            f"{selected_year} 年歷史區間": f"最高 PE：{pe_max_str}",
-            "目前即時估值": f"股價淨值比 (P/B)：{pb_now:.2f} 倍" if pb_now else "股價淨值比 (P/B)：N/A"
+            f"{selected_year}歷史區間": f"最高PE：{pe_max_str}",
+            "目前即時估值": f"淨值比：{pb_now:.2f}倍" if pb_now else "淨值比：N/A"
         },
         {
-            f"{selected_year} 年歷史區間": f"平均 PE：{pe_avg_str} ／ 最低 PE：{pe_min_str}",
-            "目前即時估值": f"現金殖利率：{div_now:.2f}%" if div_now else "現金殖利率：N/A"
+            f"{selected_year}歷史區間": f"平均PE：{pe_avg_str}／低{pe_min_str}",
+            "目前即時估值": f"殖利率：{div_now:.2f}%" if div_now else "殖利率：N/A"
         }
-    ])
-    st.dataframe(val_table, use_container_width=True, hide_index=True)
+    ]
+    st.table(pd.DataFrame(val_rows))
     st.caption(pe_note)
 
 # ================= TAB 3: 籌碼面 =================
