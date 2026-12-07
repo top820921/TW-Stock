@@ -160,4 +160,130 @@ with tab1:
 
     t_col1, t_col2 = st.columns(2)
     t_col1.metric("月線 (20MA)", f"{curr_ma20:.2f} 元", "站上月線 (轉強)" if latest_close > curr_ma20 else "月線之下 (偏弱)")
-    t_col2.metric("20日乖離率
+    t_col2.metric("20日乖離率", f"{bias_20:+.2f}%", f"季線 {curr_ma60:.1f} 元")
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.75, 0.25])
+    fig.add_trace(go.Candlestick(
+        x=df_plot.index, open=df_plot["Open"], high=df_plot["High"],
+        low=df_plot["Low"], close=df_plot["Close"], name="K線",
+        increasing_line_color="#ef5350", decreasing_line_color="#26a69a"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA5"], line=dict(color="orange", width=1.2), name="5MA"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA20"], line=dict(color="#2962ff", width=1.6), name="20MA(月)"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA60"], line=dict(color="#9c27b0", width=1.6), name="60MA(季)"), row=1, col=1)
+
+    if my_cost > 0:
+        fig.add_hline(
+            y=my_cost, line_dash="dash", line_color="#ff9800", line_width=1.5,
+            annotation_text=f"您的成本 {my_cost}", annotation_position="top left", row=1, col=1
+        )
+
+    fig.add_trace(go.Bar(x=df_plot.index, y=df_plot["Volume"] / 1000, name="量(張)", marker_color="#90a4ae"), row=2, col=1)
+    fig.update_layout(
+        height=440,
+        margin=dict(l=5, r=5, t=10, b=10),
+        xaxis_rangeslider_visible=False,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        template="plotly_white"
+    )
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+# ================= TAB 2: 基本面 =================
+with tab2:
+    st.markdown("**📌 估值倍數**")
+    f1, f2 = st.columns(2)
+    pe = info_dict.get("trailingPE")
+    fwd_pe = info_dict.get("forwardPE")
+    f1.metric("本益比 (PE)", f"{pe:.1f} 倍" if (pe and 0 < pe < 200) else "N/A")
+    f2.metric("預估本益比 (Fwd PE)", f"{fwd_pe:.1f} 倍" if (fwd_pe and 0 < fwd_pe < 200) else "N/A (無有效預估)")
+
+    f3, f4 = st.columns(2)
+    pb = info_dict.get("priceToBook")
+    div_yield = info_dict.get("dividendYield")
+    f3.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
+    f4.metric("現金殖利率", f"{div_yield:.2f}%" if div_yield else "N/A")
+
+    st.divider()
+    st.markdown("**📌 獲利與成長能力**")
+    f5, f6 = st.columns(2)
+    gm = info_dict.get("grossMargins")
+    opm = info_dict.get("operatingMargins")
+    f5.metric("毛利率", f"{gm*100:.1f}%" if gm else "N/A")
+    f6.metric("營業利益率", f"{opm*100:.1f}%" if opm else "N/A")
+
+    f7, f8 = st.columns(2)
+    roe = info_dict.get("returnOnEquity")
+    rev_g = info_dict.get("revenueGrowth")
+    f7.metric("股東權益報酬率 (ROE)", f"{roe*100:.1f}%" if roe else "N/A")
+    f8.metric("近期營收年增率", f"{rev_g*100:.1f}%" if rev_g else "N/A")
+
+# ================= TAB 3: 籌碼面 =================
+with tab3:
+    st.markdown("**🏦 近 30 日三大法人買賣超（張）**")
+    try:
+        df_inst, df_margin = get_chip_data(stock_id, days=35)
+        if not df_inst.empty:
+            df_inst["net_shares"] = (df_inst["buy"] - df_inst["sell"]) / 1000
+            pivot_inst = df_inst.pivot_table(
+                index="date", columns="name", values="net_shares", aggfunc="sum"
+            ).fillna(0)
+            st.bar_chart(pivot_inst, height=260)
+            with st.expander("📋 查看近 10 日法人買賣超明細表"):
+                st.dataframe(pivot_inst.tail(10).sort_index(ascending=False), use_container_width=True)
+        else:
+            st.info("暫無近期三大法人資料（興櫃或假日未更新）。")
+
+        st.divider()
+        st.markdown("**💳 近 30 日融資餘額走勢（張）**")
+        if not df_margin.empty and "MarginPurchaseTodayBalance" in df_margin.columns:
+            margin_df = df_margin[["date", "MarginPurchaseTodayBalance"]].copy()
+            margin_df.columns = ["日期", "融資餘額(張)"]
+            margin_df.set_index("日期", inplace=True)
+            st.line_chart(margin_df, height=220)
+        else:
+            st.info("暫無融資餘額資料（興櫃股無信用交易）。")
+    except Exception as e:
+        st.warning(f"籌碼資料暫時無法取得：{e}")
+
+# ================= TAB 4: AI 即時產業與新聞結構化分析 =================
+with tab4:
+    # 優先讀取 Streamlit Cloud Secrets 中的 GEMINI_API_KEY，若無則提供手動輸入框
+    api_key = st.secrets.get("GEMINI_API_KEY", "")
+    if not api_key:
+        api_key = st.text_input("🔑 請輸入 Gemini API Key（設定於 Secrets 可免每次輸入）：", type="password")
+
+    # 抓取個股與產業最新即時新聞
+    stock_news = get_google_news(f"{stock_name} {stock_id} 股票", max_items=6)
+    ind_news = get_google_news(f"{industry_kw} 產業 趨勢", max_items=5)
+    all_news = stock_news + ind_news
+
+    if all_news and api_key:
+        raw_news_list = [f"- {item.title} ({item.published})" for item in all_news]
+        raw_news_text = "\n".join(raw_news_list)
+
+        with st.spinner(f"🤖 AI 正在即時閱讀 {len(all_news)} 則最新新聞並產出分析表..."):
+            try:
+                ai_result = analyze_news_with_ai(
+                    api_key, stock_id, stock_name, my_cost, latest_close, raw_news_text
+                )
+                # 1. 顯示總體情緒與操作總結卡片
+                sentiment = ai_result.get("overall_sentiment", "中性震盪")
+                st.info(f"**🎯 綜合消息面判讀：{sentiment}**\n\n{ai_result.get('executive_summary', '')}")
+
+                # 2. 顯示結構化產業與新聞分析表格
+                st.markdown("**📊 即時新聞與產業動態整理表**")
+                table_data = ai_result.get("table_rows", [])
+                if table_data:
+                    df_summary = pd.DataFrame(table_data)
+                    st.table(df_summary)
+            except Exception as e:
+                st.warning(f"AI 分析暫時發生錯誤，以下為您顯示原始新聞清單（錯誤原因：{e}）")
+
+    elif not api_key:
+        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請在上方輸入金鑰，或至 Streamlit Cloud 的 Settings -> Secrets 設定，即可啟用「AI 自動整理分析表格」功能！")
+
+    # 保留原始新聞連結在折疊選單內，方便想看原文時點擊
+    with st.expander("📰 點擊展開原始新聞來源連結"):
+        for item in all_news:
+            st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
