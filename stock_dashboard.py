@@ -58,7 +58,7 @@ def get_stock_data(ticker, period_years="10y"):
     return hist, info
 
 @st.cache_data(ttl=3600)
-def get_chip_data(stock_no, days=35):
+def get_chip_data(stock_no, days=45):
     dl = DataLoader()
     start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     df_inst = dl.taiwan_stock_institutional_investors(stock_id=stock_no, start_date=start_date)
@@ -113,7 +113,7 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     return json.loads(clean_text)
 
 def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
-    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
+    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標（含原始數值供趨勢分析）"""
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
@@ -123,7 +123,10 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
         "npm": "N/A", "q_npm": "N/A",
         "eps": "N/A", "q_eps": "N/A",
         "cap_b": f"{preset_cap:.2f}億" if preset_cap > 0 else "N/A",
-        "bvps": "N/A"
+        "bvps": "N/A",
+        # 原始數值供自動趨勢判讀
+        "num_yoy": None, "num_gm": None, "num_q_gm": None,
+        "num_opm": None, "num_q_opm": None, "num_eps": None, "num_q_eps": None
     }
 
     cap_val = preset_cap if preset_cap > 0 else None
@@ -154,13 +157,21 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                 out["latest_q_tag"] = f"{str(last_dt.year)[2:]}Q{last_q}單季"
                 r_last = rev.iloc[-1] if not rev.empty else None
                 if pd.notna(r_last) and r_last != 0:
-                    if pd.notna(gp.iloc[-1]): out["q_gm"] = f"{(gp.iloc[-1] / r_last) * 100:.1f}%"
-                    if pd.notna(op_inc.iloc[-1]): out["q_opm"] = f"{(op_inc.iloc[-1] / r_last) * 100:.1f}%"
-                    if pd.notna(net_inc.iloc[-1]): out["q_npm"] = f"{(net_inc.iloc[-1] / r_last) * 100:.1f}%"
+                    if pd.notna(gp.iloc[-1]):
+                        v_qgm = (gp.iloc[-1] / r_last) * 100
+                        out["q_gm"] = f"{v_qgm:.1f}%"
+                        out["num_q_gm"] = v_qgm
+                    if pd.notna(op_inc.iloc[-1]):
+                        v_qopm = (op_inc.iloc[-1] / r_last) * 100
+                        out["q_opm"] = f"{v_qopm:.1f}%"
+                        out["num_q_opm"] = v_qopm
+                    if pd.notna(net_inc.iloc[-1]):
+                        out["q_npm"] = f"{(net_inc.iloc[-1] / r_last) * 100:.1f}%"
                 if not eps.empty and pd.notna(eps.iloc[-1]):
                     out["q_eps"] = f"{float(eps.iloc[-1]):.2f}元"
+                    out["num_q_eps"] = float(eps.iloc[-1])
 
-            # 2. 指定查詢年度（整年度 4 季或已公布累計季別）
+            # 2. 指定查詢年度
             yr_df = piv[piv.index.year == target_year]
             if not yr_df.empty:
                 q_count = len(yr_df)
@@ -177,11 +188,16 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                         if pd.notna(rev_prev) and rev_prev > 0:
                             yoy = ((rev_yr - rev_prev) / rev_prev) * 100
                             out["rev_yoy"] = f"{yoy:+.1f}%"
+                            out["num_yoy"] = yoy
 
                     if not gp.empty:
-                        out["gm"] = f"{(gp[yr_df.index].sum() / rev_yr) * 100:.1f}%"
+                        v_gm = (gp[yr_df.index].sum() / rev_yr) * 100
+                        out["gm"] = f"{v_gm:.1f}%"
+                        out["num_gm"] = v_gm
                     if not op_inc.empty:
-                        out["opm"] = f"{(op_inc[yr_df.index].sum() / rev_yr) * 100:.1f}%"
+                        v_opm = (op_inc[yr_df.index].sum() / rev_yr) * 100
+                        out["opm"] = f"{v_opm:.1f}%"
+                        out["num_opm"] = v_opm
                     if not net_inc.empty:
                         out["npm"] = f"{(net_inc[yr_df.index].sum() / rev_yr) * 100:.1f}%"
 
@@ -189,6 +205,7 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                     eps_yr = eps[yr_df.index].sum()
                     if pd.notna(eps_yr):
                         out["eps"] = f"{float(eps_yr):.2f}元"
+                        out["num_eps"] = float(eps_yr)
     except Exception:
         pass
 
@@ -209,16 +226,13 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
 
             if cap_val and cap_val > 0:
                 shares = (cap_val * 1e8) / 10.0
-                # 方法A：直接搜尋權益總額 / 歸屬母公司權益欄位
                 eq_rows = bs_target[bs_target["type"].str.contains("EquityAttributableToOwnersOfParent|TotalEquity|Equity|權益總額|權益總計|股東權益", case=False, na=False)]
-                # 排除非控制權益等雜項，取該年度最後一季最大值（即母公司/總權益）
                 eq_rows = eq_rows[~eq_rows["type"].str.contains("Noncontrolling|非控制|Ratio|率", case=False, na=False)]
                 if not eq_rows.empty and shares > 0:
                     last_bs_date = eq_rows["dt"].max()
                     eq_raw = float(eq_rows[eq_rows["dt"] == last_bs_date]["value"].max())
                     if eq_raw > 0:
                         bvps_val = eq_raw / shares
-                # 方法B：若無直接權益欄位，改用「資產總計 - 負債總計」計算淨值
                 if not bvps_val or bvps_val <= 0:
                     ast_rows = bs_target[bs_target["type"].str.contains("TotalAssets|資產總計|資產總額", case=False, na=False)]
                     liab_rows = bs_target[bs_target["type"].str.contains("TotalLiabilities|負債總計|負債總額", case=False, na=False)]
@@ -241,7 +255,6 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     if cap_val and cap_val > 0:
         out["cap_b"] = f"{cap_val:.2f}億"
 
-    # 最終備援：用「最新收盤價 ÷ 股價淨值比 (P/B)」反推每股淨值
     if not bvps_val or bvps_val <= 0:
         pb = info_dict.get("priceToBook")
         if pb and float(pb) > 0 and latest_close > 0:
@@ -251,6 +264,102 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
         out["bvps"] = f"{bvps_val:.2f}元"
 
     return out
+
+def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min_num, pe_max_num, pb_now):
+    """根據財報數據與歷史 PE 區間，自動生成基本面狀態與趨勢分析"""
+    bullets = []
+
+    # 1. 營收與成長動能
+    yoy = yr_data.get("num_yoy")
+    if yoy is not None:
+        if yoy >= 20:
+            bullets.append(f"**營收動能強勁：** {yr_data['period_tag']}營收年增達 **{yoy:+.1f}%**，業務處於高速擴張期。")
+        elif yoy > 0:
+            bullets.append(f"**營收穩健成長：** {yr_data['period_tag']}營收年增 **{yoy:+.1f}%**，營運維持正向軌道。")
+        else:
+            bullets.append(f"**營收動能放緩：** {yr_data['period_tag']}營收年減 **{yoy:.1f}%**，須持續追蹤後續接單回溫狀況。")
+
+    # 2. 獲利結構趨勢（對比最新單季 vs 年度累計）
+    q_opm, yr_opm = yr_data.get("num_q_opm"), yr_data.get("num_opm")
+    q_gm, yr_gm = yr_data.get("num_q_gm"), yr_data.get("num_gm")
+    q_eps = yr_data.get("num_q_eps")
+    if q_opm is not None and yr_opm is not None:
+        if q_opm > yr_opm + 0.5:
+            bullets.append(f"**本業獲利轉強：** {yr_data['latest_q_tag']}營益率（**{q_opm:.1f}%**）優於 {yr_data['period_tag']}水準（{yr_opm:.1f}%），產品組合或規模經濟持續改善。")
+        elif q_opm < yr_opm - 1.0:
+            bullets.append(f"**利潤率短期承壓：** {yr_data['latest_q_tag']}營益率（**{q_opm:.1f}%**）較 {yr_data['period_tag']}（{yr_opm:.1f}%）略為收斂，留意費用或匯率影響。")
+        else:
+            bullets.append(f"**獲利結構穩定：** {yr_data['latest_q_tag']}毛利率 **{q_gm:.1f}%**、營益率 **{q_opm:.1f}%**，本業獲利能力維持穩健水準。")
+    elif q_eps is not None:
+        bullets.append(f"**最新單季獲利：** {yr_data['latest_q_tag']}單季 EPS 為 **{q_eps:.2f} 元**。")
+
+    # 3. 估值位階判讀
+    if pe_now and 0 < pe_now < 200 and pe_min_num and pe_max_num and pe_max_num > pe_min_num:
+        pos = (pe_now - pe_min_num) / (pe_max_num - pe_min_num)
+        if pos <= 0.3:
+            zone = "偏低安全區（下緣）"
+        elif pos <= 0.7:
+            zone = "合理中間區間"
+        else:
+            zone = "偏高樂觀區（上緣）"
+        bullets.append(f"**估值位階評估：** 目前本益比 **{pe_now:.1f} 倍**，對照 {selected_year} 年歷史區間（{pe_min_num:.1f}～{pe_max_num:.1f} 倍）處於**{zone}**。")
+    elif pb_now:
+        bullets.append(f"**淨值比估值參考：** 目前股價淨值比（P/B）為 **{pb_now:.2f} 倍**，可搭配最新單季 EPS 轉盈進度評估下檔支撐。")
+
+    if not bullets:
+        return "目前財報與估值資料仍在彙整中，可切換不同查詢年度觀察歷年獲利變化。"
+    return "\n".join([f"• {b}" for b in bullets])
+
+def build_chip_summary(pivot_inst, margin_df):
+    """根據三大法人買賣超與融資餘額走勢，自動生成籌碼狀態與趨勢分析"""
+    bullets = []
+
+    if not pivot_inst.empty:
+        total_daily = pivot_inst.sum(axis=1)
+        net_5d = total_daily.tail(5).sum()
+        net_20d = total_daily.tail(20).sum()
+
+        # 找出近 20 日買超/賣超主力法人
+        sum_by_inst = pivot_inst.tail(20).sum()
+        top_buyer = sum_by_inst.idxmax()
+        top_buyer_val = sum_by_inst.max()
+        top_seller = sum_by_inst.idxmin()
+        top_seller_val = sum_by_inst.min()
+
+        if net_5d > 0 and net_20d > 0:
+            status = "🟢 短線與波段同步偏多（法人持續吸籌）"
+        elif net_5d > 0 and net_20d <= 0:
+            status = "🟡 波段調節後短線轉買（籌碼初步止穩）"
+        elif net_5d <= 0 and net_20d > 0:
+            status = "🟡 波段偏多但短線遇獲利調節（高檔震盪）"
+        else:
+            status = "🔴 短線與波段同步偏弱（法人連續站在賣方）"
+
+        bullets.append(f"**法人總體動向：** {status}。近 5 日三大法人合計 **{net_5d:+,.0f} 張**，近 20 日累計 **{net_20d:+,.0f} 張**。")
+
+        detail_parts = []
+        if top_buyer_val > 50:
+            detail_parts.append(f"{top_buyer}買超 {top_buyer_val:,.0f} 張為主力")
+        if top_seller_val < -50:
+            detail_parts.append(f"{top_seller}調節 {abs(top_seller_val):,.0f} 張")
+        if detail_parts:
+            bullets.append(f"**法人結構拆解：** 近 20 日以{'，'.join(detail_parts)}。")
+
+    if not margin_df.empty and len(margin_df) >= 2:
+        col_m = margin_df.columns[0]
+        m_now = margin_df[col_m].iloc[-1]
+        m_prev10 = margin_df[col_m].iloc[-min(10, len(margin_df))]
+        m_diff = m_now - m_prev10
+        if m_diff < -50:
+            bullets.append(f"**融資籌碼沉澱：** 近 10 日融資減少 **{abs(m_diff):,.0f} 張**（目前餘額 {m_now:,.0f} 張），浮額清洗有助於籌碼安定。")
+        elif m_diff > 100:
+            bullets.append(f"**融資餘額增加：** 近 10 日融資增加 **{m_diff:,.0f} 張**（目前餘額 {m_now:,.0f} 張），留意散戶追價或高檔融資浮額。")
+        else:
+            bullets.append(f"**融資水位平穩：** 目前融資餘額 **{m_now:,.0f} 張**（近 10 日變動 {m_diff:+,.0f} 張），散戶槓桿變化不大。")
+
+    if not bullets:
+        return "目前暫無足夠的近期法人與融資序列資料可供判讀。"
+    return "\n".join([f"• {b}" for b in bullets])
 
 # 4. 載入股價數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
@@ -337,7 +446,7 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-# ================= TAB 2: 基本面（全螢幕貼合雙表格 + 年份一鍵切換） =================
+# ================= TAB 2: 基本面（全螢幕貼合雙表格 + 趨勢總結分析） =================
 with tab2:
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
     try:
@@ -354,22 +463,11 @@ with tab2:
 
     yr_data = get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, selected_year)
 
-    st.markdown(f"**📊 {yr_data['period_tag']} 財報與基本面總表**")
-    fin_rows = [
-        {"項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], yr_data["latest_q_tag"]: "—"},
-        {"項目": "營收年增", yr_data["period_tag"]: yr_data["rev_yoy"], yr_data["latest_q_tag"]: "—"},
-        {"項目": "毛利率", yr_data["period_tag"]: yr_data["gm"], yr_data["latest_q_tag"]: yr_data["q_gm"]},
-        {"項目": "營益率", yr_data["period_tag"]: yr_data["opm"], yr_data["latest_q_tag"]: yr_data["q_opm"]},
-        {"項目": "淨利率", yr_data["period_tag"]: yr_data["npm"], yr_data["latest_q_tag"]: yr_data["q_npm"]},
-        {"項目": "EPS", yr_data["period_tag"]: yr_data["eps"], yr_data["latest_q_tag"]: yr_data["q_eps"]},
-        {"項目": "股本", yr_data["period_tag"]: yr_data["cap_b"], yr_data["latest_q_tag"]: "—"},
-        {"項目": "每股淨值", yr_data["period_tag"]: yr_data["bvps"], yr_data["latest_q_tag"]: "—"},
-    ]
-    st.table(pd.DataFrame(fin_rows).set_index("項目"))
-
+    # 計算選定年度最高股價與 PE 區間
     year_prices = hist_years_df[hist_years_df.index.year == selected_year]
     max_price_str, min_price_str = "N/A", "N/A"
     pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
+    pe_min_num, pe_max_num = None, None
     pe_note = f"※ {selected_year} 年 PE 區間依各季滾動四季（TTM）真實 EPS 計算。"
 
     if not year_prices.empty:
@@ -399,8 +497,10 @@ with tab2:
                     )
                     valid_pe = merged[merged["ttm_eps"] > 0].copy()
                     if not valid_pe.empty:
-                        pe_max_str = f"{(valid_pe['High'] / valid_pe['ttm_eps']).max():.1f}倍"
-                        pe_min_str = f"{(valid_pe['Low'] / valid_pe['ttm_eps']).min():.1f}倍"
+                        pe_max_num = float((valid_pe['High'] / valid_pe['ttm_eps']).max())
+                        pe_min_num = float((valid_pe['Low'] / valid_pe['ttm_eps']).min())
+                        pe_max_str = f"{pe_max_num:.1f}倍"
+                        pe_min_str = f"{pe_min_num:.1f}倍"
                         pe_avg_str = f"{(valid_pe['Close'] / valid_pe['ttm_eps']).mean():.1f}倍"
                     elif (merged["ttm_eps"] <= 0).any():
                         pe_max_str = pe_min_str = pe_avg_str = "虧損無PE"
@@ -411,8 +511,10 @@ with tab2:
         if pe_max_str == "N/A":
             curr_eps = info_dict.get("trailingEps")
             if curr_eps and curr_eps > 0:
-                pe_max_str = f"{(max_p / curr_eps):.1f}倍"
-                pe_min_str = f"{(min_p / curr_eps):.1f}倍"
+                pe_max_num = float(max_p / curr_eps)
+                pe_min_num = float(min_p / curr_eps)
+                pe_max_str = f"{pe_max_num:.1f}倍"
+                pe_min_str = f"{pe_min_num:.1f}倍"
                 pe_avg_str = f"{(year_prices['Close'].mean() / curr_eps):.1f}倍"
                 pe_note = "※ 新掛牌股缺乏完整四季歷史季報，暫以最新近四季 EPS 估算。"
 
@@ -421,6 +523,25 @@ with tab2:
     pb_now = info_dict.get("priceToBook")
     div_now = info_dict.get("dividendYield")
 
+    # 基本面狀態與趨勢總結卡片
+    fund_summary = build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min_num, pe_max_num, pb_now)
+    st.info(f"**🧭 {stock_name} 基本面狀態與趨勢分析**\n\n{fund_summary}")
+
+    # 表格 1：年度財報與基本面核心總表
+    st.markdown(f"**📊 {yr_data['period_tag']} 財報與基本面總表**")
+    fin_rows = [
+        {"項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "營收年增", yr_data["period_tag"]: yr_data["rev_yoy"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "毛利率", yr_data["period_tag"]: yr_data["gm"], yr_data["latest_q_tag"]: yr_data["q_gm"]},
+        {"項目": "營益率", yr_data["period_tag"]: yr_data["opm"], yr_data["latest_q_tag"]: yr_data["q_opm"]},
+        {"項目": "淨利率", yr_data["period_tag"]: yr_data["npm"], yr_data["latest_q_tag"]: yr_data["q_npm"]},
+        {"項目": "EPS", yr_data["period_tag"]: yr_data["eps"], yr_data["latest_q_tag"]: yr_data["q_eps"]},
+        {"項目": "股本", yr_data["period_tag"]: yr_data["cap_b"], yr_data["latest_q_tag"]: "—"},
+        {"項目": "每股淨值", yr_data["period_tag"]: yr_data["bvps"], yr_data["latest_q_tag"]: "—"},
+    ]
+    st.table(pd.DataFrame(fin_rows).set_index("項目"))
+
+    # 表格 2：年度股價區間與本益比估值對照表
     st.markdown(f"**📈 {selected_year} 年股價區間與本益比（PE）估值表**")
     val_rows = [
         {
@@ -443,17 +564,31 @@ with tab2:
     st.table(pd.DataFrame(val_rows))
     st.caption(pe_note)
 
-# ================= TAB 3: 籌碼面 =================
+# ================= TAB 3: 籌碼面（含趨勢與目前狀態總結） =================
 with tab3:
-    st.markdown("**🏦 近 30 日三大法人買賣超（張）**")
     try:
-        df_inst, df_margin = get_chip_data(stock_id, days=35)
+        df_inst, df_margin = get_chip_data(stock_id, days=45)
+        pivot_inst = pd.DataFrame()
+        margin_df = pd.DataFrame()
+
         if not df_inst.empty:
             df_inst["net_shares"] = (df_inst["buy"] - df_inst["sell"]) / 1000
             pivot_inst = df_inst.pivot_table(
                 index="date", columns="name", values="net_shares", aggfunc="sum"
             ).fillna(0)
-            st.bar_chart(pivot_inst, height=260)
+
+        if not df_margin.empty and "MarginPurchaseTodayBalance" in df_margin.columns:
+            margin_df = df_margin[["date", "MarginPurchaseTodayBalance"]].copy()
+            margin_df.columns = ["日期", "融資餘額(張)"]
+            margin_df.set_index("日期", inplace=True)
+
+        # 籌碼面狀態與趨勢總結卡片
+        chip_summary = build_chip_summary(pivot_inst, margin_df)
+        st.info(f"**🧭 {stock_name} 籌碼面狀態與趨勢分析**\n\n{chip_summary}")
+
+        st.markdown("**🏦 近 30 日三大法人買賣超（張）**")
+        if not pivot_inst.empty:
+            st.bar_chart(pivot_inst.tail(22), height=260)
             with st.expander("📋 查看近 10 日法人買賣超明細表"):
                 st.dataframe(pivot_inst.tail(10).sort_index(ascending=False), use_container_width=True)
         else:
@@ -461,11 +596,8 @@ with tab3:
 
         st.divider()
         st.markdown("**💳 近 30 日融資餘額走勢（張）**")
-        if not df_margin.empty and "MarginPurchaseTodayBalance" in df_margin.columns:
-            margin_df = df_margin[["date", "MarginPurchaseTodayBalance"]].copy()
-            margin_df.columns = ["日期", "融資餘額(張)"]
-            margin_df.set_index("日期", inplace=True)
-            st.line_chart(margin_df, height=220)
+        if not margin_df.empty:
+            st.line_chart(margin_df.tail(22), height=220)
         else:
             st.info("暫無融資餘額資料（興櫃股無信用交易）。")
     except Exception as e:
