@@ -66,7 +66,6 @@ def get_chip_data(stock_no, days=35):
 
 @st.cache_data(ttl=86400)
 def get_fundamental_history(stock_no):
-    """抓取歷年季報 EPS 與股本，用於計算股本(億元)與歷年本益比區間"""
     dl = DataLoader()
     start_date = (datetime.now() - timedelta(days=365 * 8)).strftime("%Y-%m-%d")
     df_fin = dl.taiwan_stock_financial_statement(stock_id=stock_no, start_date=start_date)
@@ -112,7 +111,7 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
 
-# 4. 載入股價數據（一次抓 10 年以支援歷年最高價與 PE 查詢）
+# 4. 載入股價數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
     try:
         hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
@@ -199,28 +198,34 @@ with tab1:
 
 # ================= TAB 2: 基本面 & 歷年本益比查詢 =================
 with tab2:
-    # 取得 FinMind 財報與資產負債表（計算股本與歷年 TTM EPS）
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
     capital_billion = None
+
+    # 1. 優先從 FinMind 資產負債表抓「OrdinaryShare / 普通股股本」
     try:
         df_fin, df_bs = get_fundamental_history(stock_id)
         if not df_bs.empty:
-            cap_rows = df_bs[df_bs["type"].str.contains("CapitalStock|普通股股本", case=False, na=False)]
+            cap_rows = df_bs[df_bs["type"].str.contains("OrdinaryShare|CapitalStock|普通股股本|股本", case=False, na=False)]
             if not cap_rows.empty:
                 latest_cap = float(cap_rows.sort_values("date").iloc[-1]["value"])
-                capital_billion = latest_cap / 1e8  # 換算為「億元」
+                if latest_cap > 0:
+                    capital_billion = latest_cap / 1e8  # 換算為「億元」
     except Exception:
         pass
 
-    # 若 FinMind 無股本資料，用 Yahoo Finance 流通股數 × 10元面額估算
-    if not capital_billion:
-        shares_out = info_dict.get("sharesOutstanding")
-        if shares_out:
+    # 2. 若 FinMind 未回傳或為 0，用「總市值 ÷ 最新收盤價 × 10元面額」推算真實股本（避開 sharesOutstanding=0 問題）
+    if not capital_billion or capital_billion <= 0:
+        mkt_cap = info_dict.get("marketCap")
+        shares_out = info_dict.get("sharesOutstanding") or info_dict.get("impliedSharesOutstanding")
+        if mkt_cap and mkt_cap > 0 and latest_close > 0:
+            est_shares = mkt_cap / latest_close
+            capital_billion = (est_shares * 10) / 1e8
+        elif shares_out and shares_out > 0:
             capital_billion = (shares_out * 10) / 1e8
 
     st.markdown("**📌 規模與估值倍數**")
     f0_1, f0_2 = st.columns(2)
-    f0_1.metric("股本（普通股）", f"{capital_billion:.2f} 億元" if capital_billion else "N/A")
+    f0_1.metric("股本（普通股）", f"{capital_billion:.2f} 億元" if (capital_billion and capital_billion > 0) else "N/A")
     pb = info_dict.get("priceToBook")
     f0_2.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
 
@@ -266,7 +271,6 @@ with tab2:
         max_price_date = year_prices["High"].idxmax().strftime("%m/%d")
         min_price_val = year_prices["Low"].min()
 
-        # 計算每日對應的滾動四季 (TTM) EPS 以得出該年最高 / 最低 / 平均本益比
         pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
         pe_note = "（依該年度各季滾動四季 TTM EPS 計算）"
 
@@ -275,9 +279,7 @@ with tab2:
                 eps_df = df_fin[df_fin["type"] == "EPS"][["date", "value"]].copy()
                 eps_df["date"] = pd.to_datetime(eps_df["date"])
                 eps_df = eps_df.sort_values("date").drop_duplicates("date")
-                # 近四季單季 EPS 加總 = 滾動四季 (TTM) EPS
                 eps_df["ttm_eps"] = eps_df["value"].rolling(window=4, min_periods=4).sum()
-                # 財報公告通常在季底後約 45 天生效，對齊交易日
                 eps_df["effective_date"] = eps_df["date"] + pd.Timedelta(days=45)
                 eps_valid = eps_df.dropna(subset=["ttm_eps"]).sort_values("effective_date")
 
@@ -304,7 +306,6 @@ with tab2:
         except Exception:
             pass
 
-        # 若該年無 FinMind 歷史季報（例如剛掛牌新股），改用目前 trailingEps 推算當年度本益比
         if pe_max_str == "N/A":
             curr_eps = info_dict.get("trailingEps")
             if curr_eps and curr_eps > 0:
