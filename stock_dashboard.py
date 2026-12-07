@@ -14,17 +14,17 @@ import json
 st.set_page_config(page_title="我的台股隨身儀表板", page_icon="📱", layout="centered")
 
 st.markdown("""
-    <style>
-    .block-container { padding-top: 1.1rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
-    div[data-testid="stMetricValue"] { font-size: 1.35rem; }
-    .tv-card {
-        background: #f8f9fa;
-        border: 1px solid #e0e3eb;
-        border-radius: 12px;
-        padding: 12px 14px;
-        margin-bottom: 10px;
-    }
-    </style>
+<style>
+.block-container { padding-top: 1.1rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
+div[data-testid="stMetricValue"] { font-size: 1.35rem; }
+.tv-card {
+    background: #f8f9fa;
+    border: 1px solid #e0e3eb;
+    border-radius: 12px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+}
+</style>
 """, unsafe_allow_html=True)
 
 # 頂部標題與盤中一鍵即時重整按鈕
@@ -162,18 +162,17 @@ def analyze_global_events_with_ai(api_key, raw_global_news):
     return json.loads(clean_text)
 
 def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
-    """繪製像電視看盤軟體一樣的迷你紅K棒 / 綠(黑)K棒 SVG 圖示"""
+    """繪製單行緊湊 SVG 迷你紅K棒 / 綠(黑)K棒（避免 Markdown 縮排誤判為程式碼區塊）"""
     total_range = high_p - low_p
     if total_range <= 0:
-        # 一字線（漲停或跌停鎖死）
         color = "#d32f2f" if close_p >= open_p else "#2e7d32"
-        return f"""
-        <svg width="26" height="46" viewBox="0 0 26 46" style="vertical-align:middle;">
-            <rect x="4" y="21" width="18" height="4" fill="{color}" rx="1"/>
-        </svg>
-        """
+        label = "紅K" if close_p >= open_p else "綠K"
+        return (
+            f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
+            f'<svg width="26" height="46" viewBox="0 0 26 46"><rect x="4" y="21" width="18" height="4" fill="{color}" rx="1"/></svg>'
+            f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span></div>'
+        )
 
-    # 座標映射：y=4 為最高點，y=42 為最低點（共 38px 高度）
     def to_y(val):
         return 4 + ((high_p - val) / total_range) * 38
 
@@ -181,29 +180,25 @@ def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
     y_low = to_y(low_p)
     y_open = to_y(open_p)
     y_close = to_y(close_p)
-
     body_top = min(y_open, y_close)
-    body_height = max(abs(y_close - y_open), 3.0)  # 實體最小高度 3px 確保十字線也清楚
+    body_height = max(abs(y_close - y_open), 3.0)
 
     if close_p > open_p:
-        color = "#d32f2f"  # 台股紅K棒
-        label = "紅K"
+        color, label = "#d32f2f", "紅K"
     elif close_p < open_p:
-        color = "#2e7d32"  # 台股綠(黑)K棒
-        label = "綠K"
+        color, label = "#2e7d32", "綠K"
     else:
-        color = "#616161"  # 平盤十字
-        label = "平盤"
+        color, label = "#616161", "平盤"
 
-    return f"""
-    <div style="display:inline-flex; flex-direction:column; align-items:center; justify-content:center; margin-right:8px;">
-        <svg width="26" height="46" viewBox="0 0 26 46">
-            <line x1="13" y1="{y_high:.1f}" x2="13" y2="{y_low:.1f}" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>
-            <rect x="6" y="{body_top:.1f}" width="14" height="{body_height:.1f}" fill="{color}" rx="1.5"/>
-        </svg>
-        <span style="font-size:10px; font-weight:700; color:{color}; line-height:1;">{label}</span>
-    </div>
-    """
+    return (
+        f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
+        f'<svg width="26" height="46" viewBox="0 0 26 46">'
+        f'<line x1="13" y1="{y_high:.1f}" x2="13" y2="{y_low:.1f}" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+        f'<rect x="6" y="{body_top:.1f}" width="14" height="{body_height:.1f}" fill="{color}" rx="1.5"/>'
+        f'</svg>'
+        f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span>'
+        f'</div>'
+    )
 
 def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
     """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
@@ -457,7 +452,7 @@ if hist_df.empty:
     st.warning("查無交易資料，請確認股票代號或市場別。")
     st.stop()
 
-# 5. 計算每日即時開盤狀況（結合 5 分鐘盤中資料與日線資料）
+# 5. 計算每日即時開盤狀況
 prev_close = float(hist_df["Close"].iloc[-2]) if len(hist_df) >= 2 else float(hist_df["Open"].iloc[-1])
 today_open = float(hist_df["Open"].iloc[-1])
 today_high = float(hist_df["High"].iloc[-1])
@@ -482,49 +477,39 @@ if not intra_df.empty:
 change = latest_close - prev_close
 change_pct = (change / prev_close) * 100 if prev_close > 0 else 0.0
 
-# 台股標準配色：紅漲、綠跌、灰平盤
 if change > 0:
-    tw_color = "#d32f2f"
-    arrow_icon = "▲"
+    tw_color, arrow_icon = "#d32f2f", "▲"
 elif change < 0:
-    tw_color = "#2e7d32"
-    arrow_icon = "▼"
+    tw_color, arrow_icon = "#2e7d32", "▼"
 else:
-    tw_color = "#424242"
-    arrow_icon = "▬"
+    tw_color, arrow_icon = "#424242", "▬"
 
 kbar_svg = render_tw_kbar_svg(today_open, today_high, today_low, latest_close)
 
-# 6. 電視看盤風格「每日即時開盤狀況」主卡片（紅漲綠跌 + 迷你紅K/綠K棒）
-st.markdown(f"""
-<div class="tv-card">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-        <span style="font-size:15px; font-weight:700; color:#1e293b;">📺 {stock_id} {stock_name} 即時盤況</span>
-        <span style="font-size:11px; color:#64748b; background:#e2e8f0; padding:2px 7px; border-radius:10px;">🕒 {quote_time_str}</span>
-    </div>
-    <div style="display:flex; align-items:center; justify-content:space-between;">
-        <div style="display:flex; align-items:center;">
-            {kbar_svg}
-            <div>
-                <div style="font-size:28px; font-weight:800; color:{tw_color}; line-height:1.1;">
-                    {latest_close:.2f} <span style="font-size:13px; font-weight:600;">元</span>
-                </div>
-                <div style="font-size:14px; font-weight:700; color:{tw_color}; margin-top:2px;">
-                    {arrow_icon} {change:+.2f} ({change_pct:+.2f}%)
-                </div>
-            </div>
-        </div>
-        <div style="text-align:right; font-size:12px; color:#334155; line-height:1.55;">
-            <div>開盤：<b>{today_open:.2f}</b></div>
-            <div>最高：<b style="color:#d32f2f;">{today_high:.2f}</b></div>
-            <div>最低：<b style="color:#2e7d32;">{today_low:.2f}</b></div>
-            <div>成交：<b>{today_vol_lots:,} 張</b></div>
-        </div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
+# 6. 電視看盤風格「每日即時開盤狀況」主卡片（單行緊湊 HTML，避免 Markdown 縮排誤判）
+tv_card_html = (
+    f'<div class="tv-card">'
+    f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">'
+    f'<span style="font-size:15px;font-weight:700;color:#1e293b;">📺 {stock_id} {stock_name} 即時盤況</span>'
+    f'<span style="font-size:11px;color:#64748b;background:#e2e8f0;padding:2px 7px;border-radius:10px;">🕒 {quote_time_str}</span>'
+    f'</div>'
+    f'<div style="display:flex;align-items:center;justify-content:space-between;">'
+    f'<div style="display:flex;align-items:center;">'
+    f'{kbar_svg}'
+    f'<div>'
+    f'<div style="font-size:28px;font-weight:800;color:{tw_color};line-height:1.1;">{latest_close:.2f} <span style="font-size:13px;font-weight:600;">元</span></div>'
+    f'<div style="font-size:14px;font-weight:700;color:{tw_color};margin-top:2px;">{arrow_icon} {change:+.2f} ({change_pct:+.2f}%)</div>'
+    f'</div></div>'
+    f'<div style="text-align:right;font-size:12px;color:#334155;line-height:1.55;">'
+    f'<div>開盤：<b>{today_open:.2f}</b></div>'
+    f'<div>最高：<b style="color:#d32f2f;">{today_high:.2f}</b></div>'
+    f'<div>最低：<b style="color:#2e7d32;">{today_low:.2f}</b></div>'
+    f'<div>成交：<b>{today_vol_lots:,} 張</b></div>'
+    f'</div></div></div>'
+)
+st.markdown(tv_card_html, unsafe_allow_html=True)
 
-# 個人持股損益條（同樣採用台股紅賺綠賠配色）
+# 個人持股損益條
 if my_cost > 0:
     profit_pct = ((latest_close - my_cost) / my_cost) * 100
     diff_per_share = latest_close - my_cost
@@ -535,14 +520,15 @@ if my_cost > 0:
         needed_gain = ((my_cost - latest_close) / latest_close) * 100
         status_txt = f"距解套需漲 +{needed_gain:.1f}%（差 {abs(diff_per_share):.2f} 元）"
 
-    st.markdown(f"""
-    <div style="display:flex; justify-content:space-between; align-items:center; background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:8px 12px; margin-bottom:8px; font-size:13px;">
-        <span>帳面損益：<b style="color:{p_color}; font-size:15px;">{profit_pct:+.2f}%</b></span>
-        <span style="color:#475569;">{status_txt}</span>
-    </div>
-    """, unsafe_allow_html=True)
+    cost_bar_html = (
+        f'<div style="display:flex;justify-content:space-between;align-items:center;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;margin-bottom:8px;font-size:13px;">'
+        f'<span>帳面損益：<b style="color:{p_color};font-size:15px;">{profit_pct:+.2f}%</b></span>'
+        f'<span style="color:#475569;">{status_txt}</span>'
+        f'</div>'
+    )
+    st.markdown(cost_bar_html, unsafe_allow_html=True)
 
-# 7. 五大主分頁（新增第 5 分頁：🌍 國際大事）
+# 7. 五大主分頁
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業", "🌍 國際大事"])
 
 # ================= TAB 1: 技術面 =================
@@ -799,17 +785,16 @@ with tab5:
                 for ev in g_res.get("events", []):
                     tag = ev.get("impact_tag", "🟡 中性觀察")
                     border_c = "#d32f2f" if "🔴" in tag else ("#2e7d32" if "🟢" in tag else "#f59e0b")
-                    st.markdown(f"""
-                    <div style="border-left: 4px solid {border_c}; background:#ffffff; border-top:1px solid #e2e8f0; border-right:1px solid #e2e8f0; border-bottom:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:8px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                            <span style="font-weight:700; font-size:14px; color:#1e293b;">{ev.get('title', '')}</span>
-                            <span style="font-size:11px; font-weight:700;">{tag}</span>
-                        </div>
-                        <div style="font-size:13px; color:#475569; line-height:1.45;">
-                            {ev.get('summary', '')}
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
+                    ev_html = (
+                        f'<div style="border-left:4px solid {border_c};background:#ffffff;border-top:1px solid #e2e8f0;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:8px;">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">'
+                        f'<span style="font-weight:700;font-size:14px;color:#1e293b;">{ev.get("title", "")}</span>'
+                        f'<span style="font-size:11px;font-weight:700;">{tag}</span>'
+                        f'</div>'
+                        f'<div style="font-size:13px;color:#475569;line-height:1.45;">{ev.get("summary", "")}</div>'
+                        f'</div>'
+                    )
+                    st.markdown(ev_html, unsafe_allow_html=True)
             except Exception as e:
                 st.warning(f"國際大事整理暫時發生錯誤（{e}），以下為原始國際新聞：")
                 for item in global_all[:6]:
