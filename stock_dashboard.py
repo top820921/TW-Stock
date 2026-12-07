@@ -3,7 +3,297 @@ import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from FinMind.import streamlit as st
+import yfinance as yf
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from FinMind.data import DataLoader
+import feedparser
+import urllib.parse
+from datetime import datetime, timedelta
+from google import genai
+import json
+
+# 1. 手機直向螢幕最佳化設定
+st.set_page_config(page_title="我的台股隨身儀表板", page_icon="📱", layout="centered")
+
+st.markdown("""
+    <style>
+    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
+    div[data-testid="stMetricValue"] { font-size: 1.35rem; }
+    </style>
+""", unsafe_allow_html=True)
+
+st.markdown("### 📱 我的台股隨身決策儀表板")
+
+# 2. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
+default_stocks = {
+    "8210 勤誠 (成本 750.0 元)": ("8210", "勤誠", ".TW", 750.0, "AI伺服器 液冷機櫃 GB300", 12.06),
+    "2374 佳能 (成本 71.0 元)":  ("2374", "佳能", ".TW", 71.0,  "機器人視覺 車載鏡頭 光學", 28.82),
+    "3032 偉訓 (成本 71.8 元)":  ("3032", "偉訓", ".TW", 71.8,  "AI電源 水冷機櫃 散熱", 11.24),
+    "4585 達明 (成本 311.0 元)": ("4585", "達明", ".TW", 311.0, "協作機器人 人形機器人 Physical AI", 11.42),
+    "🔍 自訂查詢其他台股...":    ("CUSTOM", "", ".TW", 0.0, "AI伺服器", 0.0)
+}
+
+selected_option = st.selectbox("👇 點擊切換追蹤股票：", list(default_stocks.keys()))
+
+if default_stocks[selected_option][0] == "CUSTOM":
+    col_in1, col_in2 = st.columns(2)
+    with col_in1:
+        stock_id = st.text_input("股票代號（如 3231）：", "3231").strip()
+        market_suffix = st.selectbox("市場別：", [".TW (上市)", ".TWO (上櫃)"]).split(" ")[0]
+    with col_in2:
+        stock_name = st.text_input("股票名稱（如 緯創）：", "緯創").strip()
+        my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=71.8, step=0.5)
+    industry_kw = st.text_input("產業新聞關鍵字：", "AI伺服器").strip()
+    preset_cap = 0.0
+else:
+    stock_id, stock_name, market_suffix, default_cost, industry_kw, preset_cap = default_stocks[selected_option]
+    my_cost = st.number_input(f"💰 {stock_name} 買進成本價（可手動微調）：", min_value=0.0, value=default_cost, step=0.5)
+
+ticker_symbol = f"{stock_id}{market_suffix}"
+
+# 3. 資料抓取函式
+@st.cache_data(ttl=1800)
+def get_stock_data(ticker, period_years="10y"):
+    stock = yf.Ticker(ticker)
+    hist = stock.history(period=period_years)
+    info = stock.info
+    return hist, info
+
+@st.cache_data(ttl=3600)
+def get_chip_data(stock_no, days=35):
+    dl = DataLoader()
+    start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    df_inst = dl.taiwan_stock_institutional_investors(stock_id=stock_no, start_date=start_date)
+    df_margin = dl.taiwan_stock_margin_purchase_short_sale(stock_id=stock_no, start_date=start_date)
+    return df_inst, df_margin
+
+@st.cache_data(ttl=3600)
+def get_fundamental_history(stock_no):
+    dl = DataLoader()
+    start_date = (datetime.now() - timedelta(days=365 * 8)).strftime("%Y-%m-%d")
+    df_fin = dl.taiwan_stock_financial_statement(stock_id=stock_no, start_date=start_date)
+    df_bs = dl.taiwan_stock_balance_sheet(stock_id=stock_no, start_date=start_date)
+    return df_fin, df_bs
+
+@st.cache_data(ttl=1800)
+def get_google_news(query, max_items=6):
+    encoded_query = urllib.parse.quote(query)
+    rss_url = f"https://news.google.com/rss/search?q={encoded_query}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    feed = feedparser.parse(rss_url)
+    return feed.entries[:max_items]
+
+@st.cache_data(ttl=3600)
+def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, raw_news_text):
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
+    你是一位專業的台股產業分析師。請根據以下剛剛抓取到的最新即時新聞標題，針對【{stock_name} ({stock_id})】進行整理與分析。
+    目前市價：{latest_price:.2f} 元，投資人持有成本：{my_cost:.2f} 元。
+
+    【最新抓取新聞列表】：
+    {raw_news_text}
+
+    請嚴格以 JSON 格式回傳分析結果（不要包含 markdown 標記 ```json），格式如下：
+    {{
+      "overall_sentiment": "偏多 / 中性震盪 / 偏空（三選一）",
+      "executive_summary": "用2~3句話白話總結目前個股與所屬產業的核心動態，並針對投資人成本位階給予簡短操作提醒。",
+      "table_rows": [
+        {{
+          "面向": "例如：營收財報 / 產業趨勢 / 政策風險 / 客戶訂單",
+          "最新動態摘要": "將同類新聞濃縮成一句精準重點（25字以內）",
+          "多空解讀": "🟢 利多 / 🟡 中性 / 🔴 利空",
+          "對股價實質影響": "說明是短線情緒波動，還是2027年實質獲利動能（30字以內）"
+        }}
+      ]
+    }}
+    請產出 4 到 5 筆最具代表性的 table_rows，去除重複或無關的雜訊新聞。
+    """
+    response = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+    )
+    clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
+    return json.loads(clean_text)
+
+def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
+    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
+    out = {
+        "period_tag": f"{target_year} 全年",
+        "latest_q_tag": "最新單季",
+        "rev_b": "N/A", "rev_yoy": "N/A",
+        "gm": "N/A", "q_gm": "N/A",
+        "opm": "N/A", "q_opm": "N/A",
+        "npm": "N/A", "q_npm": "N/A",
+        "eps": "N/A", "q_eps": "N/A",
+        "cap_b": f"{preset_cap:.2f} 億" if preset_cap > 0 else "N/A",
+        "bvps": "N/A"
+    }
+
+    cap_val = preset_cap if preset_cap > 0 else None
+    bvps_val = info_dict.get("bookValue")
+
+    try:
+        if not df_fin.empty:
+            piv = df_fin.pivot_table(index="date", columns="type", values="value", aggfunc="first").sort_index()
+            piv.index = pd.to_datetime(piv.index)
+
+            def get_col(df_p, candidates):
+                for c in candidates:
+                    if c in df_p.columns:
+                        return df_p[c]
+                return pd.Series(dtype=float, index=df_p.index)
+
+            rev = get_col(piv, ["Revenue"])
+            gp = get_col(piv, ["GrossProfit"])
+            op_inc = get_col(piv, ["OperatingIncome"])
+            net_inc = get_col(piv, ["IncomeAfterTaxes", "NetIncome"])
+            eps = get_col(piv, ["EPS"])
+
+            # 1. 最新單季（全資料表最後一季，作為即時對照）
+            if not piv.empty:
+                last_dt = piv.index[-1]
+                last_q = (last_dt.month - 1) // 3 + 1
+                out["latest_q_tag"] = f"{last_dt.year} Q{last_q}"
+                r_last = rev.iloc[-1] if not rev.empty else None
+                if pd.notna(r_last) and r_last != 0:
+                    if pd.notna(gp.iloc[-1]): out["q_gm"] = f"{(gp.iloc[-1] / r_last) * 100:.1f}%"
+                    if pd.notna(op_inc.iloc[-1]): out["q_opm"] = f"{(op_inc.iloc[-1] / r_last) * 100:.1f}%"
+                    if pd.notna(net_inc.iloc[-1]): out["q_npm"] = f"{(net_inc.iloc[-1] / r_last) * 100:.1f}%"
+                if not eps.empty and pd.notna(eps.iloc[-1]):
+                    out["q_eps"] = f"{float(eps.iloc[-1]):.2f} 元"
+
+            # 2. 指定查詢年度（整年度 4 季或已公布累計季別）
+            yr_df = piv[piv.index.year == target_year]
+            if not yr_df.empty:
+                q_count = len(yr_df)
+                max_q = (yr_df.index[-1].month - 1) // 3 + 1
+                out["period_tag"] = f"{target_year} 全年" if q_count >= 4 else f"{target_year} Q1~Q{max_q}"
+
+                rev_yr = rev[yr_df.index].sum()
+                if pd.notna(rev_yr) and rev_yr > 0:
+                    out["rev_b"] = f"{rev_yr / 1e8:.2f} 億"
+
+                    # 同期比營收成長率 (YoY)：比對前一年相同季別（例如 Q1~Q3 比去年 Q1~Q3）
+                    prev_yr_df = piv[(piv.index.year == target_year - 1) & (piv.index.month.isin(yr_df.index.month))]
+                    if not prev_yr_df.empty:
+                        rev_prev = rev[prev_yr_df.index].sum()
+                        if pd.notna(rev_prev) and rev_prev > 0:
+                            yoy = ((rev_yr - rev_prev) / rev_prev) * 100
+                            out["rev_yoy"] = f"{yoy:+.1f}%"
+
+                    if not gp.empty:
+                        out["gm"] = f"{(gp[yr_df.index].sum() / rev_yr) * 100:.1f}%"
+                    if not op_inc.empty:
+                        out["opm"] = f"{(op_inc[yr_df.index].sum() / rev_yr) * 100:.1f}%"
+                    if not net_inc.empty:
+                        out["npm"] = f"{(net_inc[yr_df.index].sum() / rev_yr) * 100:.1f}%"
+
+                if not eps.empty:
+                    eps_yr = eps[yr_df.index].sum()
+                    if pd.notna(eps_yr):
+                        out["eps"] = f"{float(eps_yr):.2f} 元"
+    except Exception:
+        pass
+
+    # 3. 該年度資產負債表（股本與每股淨值）
+    try:
+        if not df_bs.empty:
+            bs_dt = df_bs.copy()
+            bs_dt["dt"] = pd.to_datetime(bs_dt["date"])
+            bs_yr = bs_dt[bs_dt["dt"].dt.year == target_year]
+            bs_target = bs_yr if not bs_yr.empty else bs_dt
+
+            if not cap_val:
+                cap_rows = bs_target[bs_target["type"].str.contains("OrdinaryShare|CapitalStock|普通股股本|股本", case=False, na=False)]
+                if not cap_rows.empty:
+                    c_raw = float(cap_rows.sort_values("dt").iloc[-1]["value"])
+                    if c_raw > 0:
+                        cap_val = c_raw / 1e8
+
+            if cap_val and cap_val > 0:
+                eq_rows = bs_target[bs_target["type"].str.contains("EquityAttributableToOwnersOfParent|TotalEquity|權益總額|權益總計", case=False, na=False)]
+                if not eq_rows.empty:
+                    eq_raw = float(eq_rows.sort_values("dt").iloc[-1]["value"])
+                    shares = (cap_val * 1e8) / 10.0
+                    if shares > 0 and eq_raw > 0:
+                        bvps_val = eq_raw / shares
+    except Exception:
+        pass
+
+    if not cap_val or cap_val <= 0:
+        mkt_cap = info_dict.get("marketCap")
+        shares_out = info_dict.get("sharesOutstanding") or info_dict.get("impliedSharesOutstanding")
+        if mkt_cap and mkt_cap > 0 and latest_close > 0:
+            cap_val = ((mkt_cap / latest_close) * 10) / 1e8
+        elif shares_out and shares_out > 0:
+            cap_val = (shares_out * 10) / 1e8
+
+    if cap_val and cap_val > 0:
+        out["cap_b"] = f"{cap_val:.2f} 億"
+
+    if not bvps_val:
+        pb = info_dict.get("priceToBook")
+        if pb and pb > 0 and latest_close > 0:
+            bvps_val = latest_close / pb
+    if bvps_val and bvps_val > 0:
+        out["bvps"] = f"{bvps_val:.2f} 元"
+
+    return out
+
+# 4. 載入股價數據
+with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
+    try:
+        hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
+        if hist_df.empty and market_suffix == ".TW":
+            ticker_symbol = f"{stock_id}.TWO"
+            hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
+    except Exception as e:
+        st.error(f"資料載入失敗，請確認代號是否正確：{e}")
+        st.stop()
+
+if hist_df.empty:
+    st.warning("查無交易資料，請確認股票代號或市場別。")
+    st.stop()
+
+# 5. 頂部即時行情與個人損益卡片
+latest_close = hist_df["Close"].iloc[-1]
+prev_close = hist_df["Close"].iloc[-2]
+change = latest_close - prev_close
+change_pct = (change / prev_close) * 100
+
+st.divider()
+m_col1, m_col2 = st.columns(2)
+m_col1.metric("最新收盤價", f"{latest_close:.2f} 元", f"{change:+.2f} ({change_pct:+.2f}%)")
+m_col2.metric("今日成交量", f"{int(hist_df['Volume'].iloc[-1] / 1000):,} 張")
+
+if my_cost > 0:
+    profit_pct = ((latest_close - my_cost) / my_cost) * 100
+    needed_gain = ((my_cost - latest_close) / latest_close) * 100 if latest_close < my_cost else 0.0
+    m_col3, m_col4 = st.columns(2)
+    m_col3.metric("目前帳面報酬率", f"{profit_pct:+.2f}%", f"成本 {my_cost:.1f} 元", delta_color="normal")
+    if needed_gain > 0:
+        m_col4.metric("距離解套需上漲", f"+{needed_gain:.2f}%", f"差價 {my_cost - latest_close:.2f} 元", delta_color="inverse")
+    else:
+        m_col4.metric("持股狀態", "已獲利解套 🎉", f"每股賺 {latest_close - my_cost:.2f} 元")
+
+st.divider()
+
+# 6. 四大分頁
+tab1, tab2, tab3, tab4 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業分析"])
+
+# ================= TAB 1: 技術面 =================
+with tab1:
+    days_show = st.radio("顯示天數：", [60, 90, 120], index=1, horizontal=True)
+    df_tech = hist_df.tail(200).copy()
+    df_tech["MA5"] = df_tech["Close"].rolling(window=5).mean()
+    df_tech["MA20"] = df_tech["Close"].rolling(window=20).mean()
+    df_tech["MA60"] = df_tech["Close"].rolling(window=60).mean()
+    df_plot = df_tech.tail(days_show)
+
+    curr_ma20 = df_plot["MA20"].iloc[-1]
+    curr_ma60 = df_plot["MAdata import DataLoader
 import feedparser
 import urllib.parse
 from datetime import datetime, timedelta
