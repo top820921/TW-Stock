@@ -50,9 +50,9 @@ ticker_symbol = f"{stock_id}{market_suffix}"
 
 # 3. 資料抓取函式
 @st.cache_data(ttl=1800)
-def get_stock_data(ticker, period_days=180):
+def get_stock_data(ticker, period_years="10y"):
     stock = yf.Ticker(ticker)
-    hist = stock.history(period=f"{period_days}d")
+    hist = stock.history(period=period_years)
     info = stock.info
     return hist, info
 
@@ -64,6 +64,15 @@ def get_chip_data(stock_no, days=35):
     df_margin = dl.taiwan_stock_margin_purchase_short_sale(stock_id=stock_no, start_date=start_date)
     return df_inst, df_margin
 
+@st.cache_data(ttl=86400)
+def get_fundamental_history(stock_no):
+    """抓取歷年季報 EPS 與股本，用於計算股本(億元)與歷年本益比區間"""
+    dl = DataLoader()
+    start_date = (datetime.now() - timedelta(days=365 * 8)).strftime("%Y-%m-%d")
+    df_fin = dl.taiwan_stock_financial_statement(stock_id=stock_no, start_date=start_date)
+    df_bs = dl.taiwan_stock_balance_sheet(stock_id=stock_no, start_date=start_date)
+    return df_fin, df_bs
+
 @st.cache_data(ttl=1800)
 def get_google_news(query, max_items=6):
     encoded_query = urllib.parse.quote(query)
@@ -71,7 +80,6 @@ def get_google_news(query, max_items=6):
     feed = feedparser.parse(rss_url)
     return feed.entries[:max_items]
 
-# AI 即時新聞與產業動態結構化分析函式（快取 1 小時避免重複消耗額度）
 @st.cache_data(ttl=3600)
 def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, raw_news_text):
     client = genai.Client(api_key=api_key)
@@ -104,13 +112,13 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
 
-# 4. 載入股價數據
-with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價..."):
+# 4. 載入股價數據（一次抓 10 年以支援歷年最高價與 PE 查詢）
+with st.spinner(f"正在載入 {stock_id} {stock_name} 最新報價與歷史資料..."):
     try:
-        hist_df, info_dict = get_stock_data(ticker_symbol, 180)
+        hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
         if hist_df.empty and market_suffix == ".TW":
             ticker_symbol = f"{stock_id}.TWO"
-            hist_df, info_dict = get_stock_data(ticker_symbol, 180)
+            hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
     except Exception as e:
         st.error(f"資料載入失敗，請確認代號是否正確：{e}")
         st.stop()
@@ -148,7 +156,7 @@ tab1, tab2, tab3, tab4 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 �
 # ================= TAB 1: 技術面 =================
 with tab1:
     days_show = st.radio("顯示天數：", [60, 90, 120], index=1, horizontal=True)
-    df_tech = hist_df.copy()
+    df_tech = hist_df.tail(200).copy()
     df_tech["MA5"] = df_tech["Close"].rolling(window=5).mean()
     df_tech["MA20"] = df_tech["Close"].rolling(window=20).mean()
     df_tech["MA60"] = df_tech["Close"].rolling(window=60).mean()
@@ -189,34 +197,130 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-# ================= TAB 2: 基本面 =================
+# ================= TAB 2: 基本面 & 歷年本益比查詢 =================
 with tab2:
-    st.markdown("**📌 估值倍數**")
+    # 取得 FinMind 財報與資產負債表（計算股本與歷年 TTM EPS）
+    df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
+    capital_billion = None
+    try:
+        df_fin, df_bs = get_fundamental_history(stock_id)
+        if not df_bs.empty:
+            cap_rows = df_bs[df_bs["type"].str.contains("CapitalStock|普通股股本", case=False, na=False)]
+            if not cap_rows.empty:
+                latest_cap = float(cap_rows.sort_values("date").iloc[-1]["value"])
+                capital_billion = latest_cap / 1e8  # 換算為「億元」
+    except Exception:
+        pass
+
+    # 若 FinMind 無股本資料，用 Yahoo Finance 流通股數 × 10元面額估算
+    if not capital_billion:
+        shares_out = info_dict.get("sharesOutstanding")
+        if shares_out:
+            capital_billion = (shares_out * 10) / 1e8
+
+    st.markdown("**📌 規模與估值倍數**")
+    f0_1, f0_2 = st.columns(2)
+    f0_1.metric("股本（普通股）", f"{capital_billion:.2f} 億元" if capital_billion else "N/A")
+    pb = info_dict.get("priceToBook")
+    f0_2.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
+
     f1, f2 = st.columns(2)
     pe = info_dict.get("trailingPE")
     fwd_pe = info_dict.get("forwardPE")
     f1.metric("本益比 (PE)", f"{pe:.1f} 倍" if (pe and 0 < pe < 200) else "N/A")
     f2.metric("預估本益比 (Fwd PE)", f"{fwd_pe:.1f} 倍" if (fwd_pe and 0 < fwd_pe < 200) else "N/A (無有效預估)")
 
-    f3, f4 = st.columns(2)
-    pb = info_dict.get("priceToBook")
-    div_yield = info_dict.get("dividendYield")
-    f3.metric("股價淨值比 (P/B)", f"{pb:.2f} 倍" if pb else "N/A")
-    f4.metric("現金殖利率", f"{div_yield:.2f}%" if div_yield else "N/A")
-
     st.divider()
     st.markdown("**📌 獲利與成長能力**")
-    f5, f6 = st.columns(2)
+    f3, f4 = st.columns(2)
     gm = info_dict.get("grossMargins")
     opm = info_dict.get("operatingMargins")
-    f5.metric("毛利率", f"{gm*100:.1f}%" if gm else "N/A")
-    f6.metric("營業利益率", f"{opm*100:.1f}%" if opm else "N/A")
+    f3.metric("毛利率", f"{gm*100:.1f}%" if gm else "N/A")
+    f4.metric("營業利益率", f"{opm*100:.1f}%" if opm else "N/A")
+
+    f5, f6 = st.columns(2)
+    npm = info_dict.get("profitMargins")
+    roe = info_dict.get("returnOnEquity")
+    f5.metric("稅後淨利率", f"{npm*100:.1f}%" if npm else "N/A")
+    f6.metric("股東權益報酬率 (ROE)", f"{roe*100:.1f}%" if roe else "N/A")
 
     f7, f8 = st.columns(2)
-    roe = info_dict.get("returnOnEquity")
+    div_yield = info_dict.get("dividendYield")
     rev_g = info_dict.get("revenueGrowth")
-    f7.metric("股東權益報酬率 (ROE)", f"{roe*100:.1f}%" if roe else "N/A")
+    f7.metric("現金殖利率", f"{div_yield:.2f}%" if div_yield else "N/A")
     f8.metric("近期營收年增率", f"{rev_g*100:.1f}%" if rev_g else "N/A")
+
+    # -------- 歷年最高股價與本益比區間查詢器 --------
+    st.divider()
+    st.markdown("**📅 歷年最高股價與本益比（PE）區間查詢**")
+
+    hist_years_df = hist_df.copy()
+    hist_years_df.index = pd.to_datetime(hist_years_df.index).tz_localize(None)
+    available_years = sorted(hist_years_df.index.year.unique().tolist(), reverse=True)
+
+    selected_year = st.selectbox("選擇查詢年份：", available_years, index=0)
+    year_prices = hist_years_df[hist_years_df.index.year == selected_year]
+
+    if not year_prices.empty:
+        max_price_val = year_prices["High"].max()
+        max_price_date = year_prices["High"].idxmax().strftime("%m/%d")
+        min_price_val = year_prices["Low"].min()
+
+        # 計算每日對應的滾動四季 (TTM) EPS 以得出該年最高 / 最低 / 平均本益比
+        pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
+        pe_note = "（依該年度各季滾動四季 TTM EPS 計算）"
+
+        try:
+            if not df_fin.empty:
+                eps_df = df_fin[df_fin["type"] == "EPS"][["date", "value"]].copy()
+                eps_df["date"] = pd.to_datetime(eps_df["date"])
+                eps_df = eps_df.sort_values("date").drop_duplicates("date")
+                # 近四季單季 EPS 加總 = 滾動四季 (TTM) EPS
+                eps_df["ttm_eps"] = eps_df["value"].rolling(window=4, min_periods=4).sum()
+                # 財報公告通常在季底後約 45 天生效，對齊交易日
+                eps_df["effective_date"] = eps_df["date"] + pd.Timedelta(days=45)
+                eps_valid = eps_df.dropna(subset=["ttm_eps"]).sort_values("effective_date")
+
+                if not eps_valid.empty:
+                    merged = pd.merge_asof(
+                        year_prices.reset_index().rename(columns={"Date": "trade_date"}).sort_values("trade_date"),
+                        eps_valid[["effective_date", "ttm_eps"]],
+                        left_on="trade_date",
+                        right_on="effective_date",
+                        direction="backward"
+                    )
+                    valid_pe = merged[merged["ttm_eps"] > 0].copy()
+                    if not valid_pe.empty:
+                        valid_pe["daily_pe_high"] = valid_pe["High"] / valid_pe["ttm_eps"]
+                        valid_pe["daily_pe_low"] = valid_pe["Low"] / valid_pe["ttm_eps"]
+                        valid_pe["daily_pe_close"] = valid_pe["Close"] / valid_pe["ttm_eps"]
+
+                        pe_max_str = f"{valid_pe['daily_pe_high'].max():.1f} 倍"
+                        pe_min_str = f"{valid_pe['daily_pe_low'].min():.1f} 倍"
+                        pe_avg_str = f"{valid_pe['daily_pe_close'].mean():.1f} 倍"
+                    elif (merged["ttm_eps"] <= 0).any():
+                        pe_max_str = pe_min_str = pe_avg_str = "虧損無PE"
+                        pe_note = "（該年度滾動四季 EPS 為負值，故不計算本益比）"
+        except Exception:
+            pass
+
+        # 若該年無 FinMind 歷史季報（例如剛掛牌新股），改用目前 trailingEps 推算當年度本益比
+        if pe_max_str == "N/A":
+            curr_eps = info_dict.get("trailingEps")
+            if curr_eps and curr_eps > 0:
+                pe_max_str = f"{(max_price_val / curr_eps):.1f} 倍"
+                pe_min_str = f"{(min_price_val / curr_eps):.1f} 倍"
+                pe_avg_str = f"{(year_prices['Close'].mean() / curr_eps):.1f} 倍"
+                pe_note = "（新掛牌股缺乏完整四季歷史季報，暫以最新近四季 EPS 估算）"
+
+        y_col1, y_col2 = st.columns(2)
+        y_col1.metric(f"{selected_year} 年最高股價", f"{max_price_val:.2f} 元", f"發生於 {max_price_date}（低點 {min_price_val:.1f}）")
+        y_col2.metric(f"{selected_year} 年平均本益比", pe_avg_str)
+
+        y_col3, y_col4 = st.columns(2)
+        y_col3.metric(f"{selected_year} 年最高本益比", pe_max_str)
+        y_col4.metric(f"{selected_year} 年最低本益比", pe_min_str)
+        st.caption(pe_note)
 
 # ================= TAB 3: 籌碼面 =================
 with tab3:
@@ -248,12 +352,10 @@ with tab3:
 
 # ================= TAB 4: AI 即時產業與新聞結構化分析 =================
 with tab4:
-    # 優先讀取 Streamlit Cloud Secrets 中的 GEMINI_API_KEY，若無則提供手動輸入框
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
         api_key = st.text_input("🔑 請輸入 Gemini API Key（設定於 Secrets 可免每次輸入）：", type="password")
 
-    # 抓取個股與產業最新即時新聞
     stock_news = get_google_news(f"{stock_name} {stock_id} 股票", max_items=6)
     ind_news = get_google_news(f"{industry_kw} 產業 趨勢", max_items=5)
     all_news = stock_news + ind_news
@@ -267,11 +369,9 @@ with tab4:
                 ai_result = analyze_news_with_ai(
                     api_key, stock_id, stock_name, my_cost, latest_close, raw_news_text
                 )
-                # 1. 顯示總體情緒與操作總結卡片
                 sentiment = ai_result.get("overall_sentiment", "中性震盪")
                 st.info(f"**🎯 綜合消息面判讀：{sentiment}**\n\n{ai_result.get('executive_summary', '')}")
 
-                # 2. 顯示結構化產業與新聞分析表格
                 st.markdown("**📊 即時新聞與產業動態整理表**")
                 table_data = ai_result.get("table_rows", [])
                 if table_data:
@@ -283,7 +383,6 @@ with tab4:
     elif not api_key:
         st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請在上方輸入金鑰，或至 Streamlit Cloud 的 Settings -> Secrets 設定，即可啟用「AI 自動整理分析表格」功能！")
 
-    # 保留原始新聞連結在折疊選單內，方便想看原文時點擊
     with st.expander("📰 點擊展開原始新聞來源連結"):
         for item in all_news:
             st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
