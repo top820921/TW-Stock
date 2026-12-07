@@ -22,13 +22,13 @@ st.markdown("""
 
 st.markdown("### 📱 我的台股隨身決策儀表板")
 
-# 2. 預設您的四檔追蹤持股
+# 2. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
 default_stocks = {
-    "8210 勤誠 (成本 750.0 元)": ("8210", "勤誠", ".TW", 750.0, "AI伺服器 液冷機櫃 GB300"),
-    "2374 佳能 (成本 71.0 元)":  ("2374", "佳能", ".TW", 71.0,  "機器人視覺 車載鏡頭 光學"),
-    "3032 偉訓 (成本 71.8 元)":  ("3032", "偉訓", ".TW", 71.8,  "AI電源 水冷機櫃 散熱"),
-    "4585 達明 (成本 311.0 元)": ("4585", "達明", ".TW", 311.0, "協作機器人 人形機器人 Physical AI"),
-    "🔍 自訂查詢其他台股...":    ("CUSTOM", "", ".TW", 0.0, "AI伺服器")
+    "8210 勤誠 (成本 750.0 元)": ("8210", "勤誠", ".TW", 750.0, "AI伺服器 液冷機櫃 GB300", 12.06),
+    "2374 佳能 (成本 71.0 元)":  ("2374", "佳能", ".TW", 71.0,  "機器人視覺 車載鏡頭 光學", 28.82),
+    "3032 偉訓 (成本 71.8 元)":  ("3032", "偉訓", ".TW", 71.8,  "AI電源 水冷機櫃 散熱", 11.24),
+    "4585 達明 (成本 311.0 元)": ("4585", "達明", ".TW", 311.0, "協作機器人 人形機器人 Physical AI", 11.42),
+    "🔍 自訂查詢其他台股...":    ("CUSTOM", "", ".TW", 0.0, "AI伺服器", 0.0)
 }
 
 selected_option = st.selectbox("👇 點擊切換追蹤股票：", list(default_stocks.keys()))
@@ -42,8 +42,9 @@ if default_stocks[selected_option][0] == "CUSTOM":
         stock_name = st.text_input("股票名稱（如 緯創）：", "緯創").strip()
         my_cost = st.number_input("買進成本（0為無持股）：", min_value=0.0, value=71.8, step=0.5)
     industry_kw = st.text_input("產業新聞關鍵字：", "AI伺服器").strip()
+    preset_cap = 0.0
 else:
-    stock_id, stock_name, market_suffix, default_cost, industry_kw = default_stocks[selected_option]
+    stock_id, stock_name, market_suffix, default_cost, industry_kw, preset_cap = default_stocks[selected_option]
     my_cost = st.number_input(f"💰 {stock_name} 買進成本價（可手動微調）：", min_value=0.0, value=default_cost, step=0.5)
 
 ticker_symbol = f"{stock_id}{market_suffix}"
@@ -64,7 +65,7 @@ def get_chip_data(stock_no, days=35):
     df_margin = dl.taiwan_stock_margin_purchase_short_sale(stock_id=stock_no, start_date=start_date)
     return df_inst, df_margin
 
-@st.cache_data(ttl=86400)
+@st.cache_data(ttl=3600)
 def get_fundamental_history(stock_no):
     dl = DataLoader()
     start_date = (datetime.now() - timedelta(days=365 * 8)).strftime("%Y-%m-%d")
@@ -199,27 +200,24 @@ with tab1:
 # ================= TAB 2: 基本面 & 歷年本益比查詢 =================
 with tab2:
     df_fin, df_bs = pd.DataFrame(), pd.DataFrame()
-    capital_billion = None
+    capital_billion = preset_cap if preset_cap > 0 else None
 
-    # 1. 優先從 FinMind 資產負債表抓「OrdinaryShare / 普通股股本」
     try:
         df_fin, df_bs = get_fundamental_history(stock_id)
-        if not df_bs.empty:
+        if not capital_billion and not df_bs.empty:
             cap_rows = df_bs[df_bs["type"].str.contains("OrdinaryShare|CapitalStock|普通股股本|股本", case=False, na=False)]
             if not cap_rows.empty:
                 latest_cap = float(cap_rows.sort_values("date").iloc[-1]["value"])
                 if latest_cap > 0:
-                    capital_billion = latest_cap / 1e8  # 換算為「億元」
+                    capital_billion = latest_cap / 1e8
     except Exception:
         pass
 
-    # 2. 若 FinMind 未回傳或為 0，用「總市值 ÷ 最新收盤價 × 10元面額」推算真實股本（避開 sharesOutstanding=0 問題）
     if not capital_billion or capital_billion <= 0:
         mkt_cap = info_dict.get("marketCap")
         shares_out = info_dict.get("sharesOutstanding") or info_dict.get("impliedSharesOutstanding")
         if mkt_cap and mkt_cap > 0 and latest_close > 0:
-            est_shares = mkt_cap / latest_close
-            capital_billion = (est_shares * 10) / 1e8
+            capital_billion = ((mkt_cap / latest_close) * 10) / 1e8
         elif shares_out and shares_out > 0:
             capital_billion = (shares_out * 10) / 1e8
 
