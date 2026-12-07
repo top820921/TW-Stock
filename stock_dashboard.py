@@ -127,7 +127,8 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     }
 
     cap_val = preset_cap if preset_cap > 0 else None
-    bvps_val = info_dict.get("bookValue")
+    raw_bv = info_dict.get("bookValue")
+    bvps_val = float(raw_bv) if (raw_bv and float(raw_bv) > 0) else None
 
     try:
         if not df_fin.empty:
@@ -207,12 +208,25 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
                         cap_val = c_raw / 1e8
 
             if cap_val and cap_val > 0:
-                eq_rows = bs_target[bs_target["type"].str.contains("EquityAttributableToOwnersOfParent|TotalEquity|權益總額|權益總計", case=False, na=False)]
-                if not eq_rows.empty:
-                    eq_raw = float(eq_rows.sort_values("dt").iloc[-1]["value"])
-                    shares = (cap_val * 1e8) / 10.0
-                    if shares > 0 and eq_raw > 0:
+                shares = (cap_val * 1e8) / 10.0
+                # 方法A：直接搜尋權益總額 / 歸屬母公司權益欄位
+                eq_rows = bs_target[bs_target["type"].str.contains("EquityAttributableToOwnersOfParent|TotalEquity|Equity|權益總額|權益總計|股東權益", case=False, na=False)]
+                # 排除非控制權益等雜項，取該年度最後一季最大值（即母公司/總權益）
+                eq_rows = eq_rows[~eq_rows["type"].str.contains("Noncontrolling|非控制|Ratio|率", case=False, na=False)]
+                if not eq_rows.empty and shares > 0:
+                    last_bs_date = eq_rows["dt"].max()
+                    eq_raw = float(eq_rows[eq_rows["dt"] == last_bs_date]["value"].max())
+                    if eq_raw > 0:
                         bvps_val = eq_raw / shares
+                # 方法B：若無直接權益欄位，改用「資產總計 - 負債總計」計算淨值
+                if not bvps_val or bvps_val <= 0:
+                    ast_rows = bs_target[bs_target["type"].str.contains("TotalAssets|資產總計|資產總額", case=False, na=False)]
+                    liab_rows = bs_target[bs_target["type"].str.contains("TotalLiabilities|負債總計|負債總額", case=False, na=False)]
+                    if not ast_rows.empty and not liab_rows.empty and shares > 0:
+                        ast_v = float(ast_rows.sort_values("dt").iloc[-1]["value"])
+                        liab_v = float(liab_rows.sort_values("dt").iloc[-1]["value"])
+                        if (ast_v - liab_v) > 0:
+                            bvps_val = (ast_v - liab_v) / shares
     except Exception:
         pass
 
@@ -227,10 +241,12 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     if cap_val and cap_val > 0:
         out["cap_b"] = f"{cap_val:.2f}億"
 
-    if not bvps_val:
+    # 最終備援：用「最新收盤價 ÷ 股價淨值比 (P/B)」反推每股淨值
+    if not bvps_val or bvps_val <= 0:
         pb = info_dict.get("priceToBook")
-        if pb and pb > 0 and latest_close > 0:
-            bvps_val = latest_close / pb
+        if pb and float(pb) > 0 and latest_close > 0:
+            bvps_val = latest_close / float(pb)
+
     if bvps_val and bvps_val > 0:
         out["bvps"] = f"{bvps_val:.2f}元"
 
@@ -338,7 +354,6 @@ with tab2:
 
     yr_data = get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, selected_year)
 
-    # 表格 1：使用 st.table 讓手機直向直接完整顯示所有欄位、免左右滑動
     st.markdown(f"**📊 {yr_data['period_tag']} 財報與基本面總表**")
     fin_rows = [
         {"項目": "營業收入", yr_data["period_tag"]: yr_data["rev_b"], yr_data["latest_q_tag"]: "—"},
@@ -352,7 +367,6 @@ with tab2:
     ]
     st.table(pd.DataFrame(fin_rows).set_index("項目"))
 
-    # 計算選定年度最高股價與 PE 區間
     year_prices = hist_years_df[hist_years_df.index.year == selected_year]
     max_price_str, min_price_str = "N/A", "N/A"
     pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
@@ -407,7 +421,6 @@ with tab2:
     pb_now = info_dict.get("priceToBook")
     div_now = info_dict.get("dividendYield")
 
-    # 表格 2：同樣使用 st.table 讓手機直向直接完整顯示左右兩欄
     st.markdown(f"**📈 {selected_year} 年股價區間與本益比（PE）估值表**")
     val_rows = [
         {
