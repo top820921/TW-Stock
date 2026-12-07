@@ -15,7 +15,7 @@ st.set_page_config(page_title="我的台股隨身儀表板", page_icon="📱", l
 
 st.markdown("""
 <style>
-.block-container { padding-top: 1.1rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
+.block-container { padding-top: 1.0rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem; }
 div[data-testid="stMetricValue"] { font-size: 1.35rem; }
 .tv-card {
     background: #f8f9fa;
@@ -23,6 +23,13 @@ div[data-testid="stMetricValue"] { font-size: 1.35rem; }
     border-radius: 12px;
     padding: 12px 14px;
     margin-bottom: 10px;
+}
+.idx-box {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 8px 10px;
+    flex: 1;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -36,7 +43,153 @@ with top_c2:
         st.cache_data.clear()
         st.rerun()
 
-# 2. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
+# 2. 資料抓取函式（日內報價快取 60 秒以支援盤中即時查看）
+@st.cache_data(ttl=60)
+def get_realtime_quote(ticker):
+    stock = yf.Ticker(ticker)
+    intra = stock.history(period="5d", interval="5m")
+    daily_5d = stock.history(period="5d", interval="1d")
+    return intra, daily_5d
+
+@st.cache_data(ttl=60)
+def get_taiwan_market_indices():
+    """抓取加權指數(^TWII)與櫃買指數(^TWOII)即時行情"""
+    def fetch_idx(tickers):
+        for tk in tickers:
+            try:
+                t_obj = yf.Ticker(tk)
+                intra = t_obj.history(period="5d", interval="5m")
+                daily = t_obj.history(period="5d", interval="1d")
+                if daily.empty and intra.empty:
+                    continue
+                prev_c = float(daily["Close"].iloc[-2]) if len(daily) >= 2 else float(daily["Open"].iloc[-1])
+                op = float(daily["Open"].iloc[-1]) if not daily.empty else float(intra["Open"].iloc[0])
+                hi = float(daily["High"].iloc[-1]) if not daily.empty else float(intra["High"].max())
+                lo = float(daily["Low"].iloc[-1]) if not daily.empty else float(intra["Low"].min())
+                cl = float(daily["Close"].iloc[-1]) if not daily.empty else float(intra["Close"].iloc[-1])
+                t_str = daily.index[-1].strftime("%m/%d") if not daily.empty else ""
+
+                if not intra.empty:
+                    last_d = intra.index.date[-1]
+                    t_intra = intra[intra.index.date == last_d]
+                    if not t_intra.empty:
+                        op = float(t_intra["Open"].iloc[0])
+                        hi = max(hi, float(t_intra["High"].max()))
+                        lo = min(lo, float(t_intra["Low"].min()))
+                        cl = float(t_intra["Close"].iloc[-1])
+                        t_str = t_intra.index[-1].strftime("%H:%M")
+
+                chg = cl - prev_c
+                chg_pct = (chg / prev_c) * 100 if prev_c > 0 else 0.0
+                return {
+                    "open": op, "high": hi, "low": lo, "close": cl,
+                    "chg": chg, "chg_pct": chg_pct, "time": t_str, "valid": True
+                }
+            except Exception:
+                continue
+        return {"valid": False}
+
+    twii = fetch_idx(["^TWII"])
+    twoii = fetch_idx(["^TWOII", "006201.TWO"])
+    return twii, twoii
+
+def render_mini_kbar(open_p, high_p, low_p, close_p, w=14, h=30):
+    """小型 K 棒 SVG（供大盤與櫃買指數卡片使用）"""
+    total_r = high_p - low_p
+    if close_p > open_p:
+        c = "#d32f2f"
+    elif close_p < open_p:
+        c = "#2e7d32"
+    else:
+        c = "#616161"
+
+    if total_r <= 0:
+        return f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="margin-right:6px;"><rect x="2" y="{h//2 - 2}" width="{w-4}" height="4" fill="{c}" rx="1"/></svg>'
+
+    def to_y(v):
+        return 2 + ((high_p - v) / total_r) * (h - 4)
+
+    yh, yl, yo, yc = to_y(high_p), to_y(low_p), to_y(open_p), to_y(close_p)
+    b_top = min(yo, yc)
+    b_h = max(abs(yc - yo), 2.5)
+    cx = w / 2
+    return (
+        f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="margin-right:6px;flex-shrink:0;">'
+        f'<line x1="{cx}" y1="{yh:.1f}" x2="{cx}" y2="{yl:.1f}" stroke="{c}" stroke-width="1.6" stroke-linecap="round"/>'
+        f'<rect x="3" y="{b_top:.1f}" width="{w-6}" height="{b_h:.1f}" fill="{c}" rx="1"/>'
+        f'</svg>'
+    )
+
+def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
+    """電視看盤風格迷你紅K棒 / 綠(黑)K棒 SVG 圖示（單行緊湊格式）"""
+    total_range = high_p - low_p
+    if total_range <= 0:
+        color = "#d32f2f" if close_p >= open_p else "#2e7d32"
+        label = "紅K" if close_p >= open_p else "綠K"
+        return (
+            f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
+            f'<svg width="26" height="46" viewBox="0 0 26 46"><rect x="4" y="21" width="18" height="4" fill="{color}" rx="1"/></svg>'
+            f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span></div>'
+        )
+
+    def to_y(val):
+        return 4 + ((high_p - val) / total_range) * 38
+
+    y_high, y_low, y_open, y_close = to_y(high_p), to_y(low_p), to_y(open_p), to_y(close_p)
+    body_top = min(y_open, y_close)
+    body_height = max(abs(y_close - y_open), 3.0)
+
+    if close_p > open_p:
+        color, label = "#d32f2f", "紅K"
+    elif close_p < open_p:
+        color, label = "#2e7d32", "綠K"
+    else:
+        color, label = "#616161", "平盤"
+
+    return (
+        f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
+        f'<svg width="26" height="46" viewBox="0 0 26 46">'
+        f'<line x1="13" y1="{y_high:.1f}" x2="13" y2="{y_low:.1f}" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
+        f'<rect x="6" y="{body_top:.1f}" width="14" height="{body_height:.1f}" fill="{color}" rx="1.5"/>'
+        f'</svg>'
+        f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span>'
+        f'</div>'
+    )
+
+# 3. 頂部即時「上市大盤（加權指數）＋ 上櫃（櫃買指數）」雙欄看板
+twii_data, twoii_data = get_taiwan_market_indices()
+
+def format_idx_card(title, data):
+    if not data.get("valid"):
+        return f'<div class="idx-box"><div style="font-size:12px;font-weight:700;color:#475569;">{title}</div><div style="font-size:13px;color:#94a3b8;margin-top:4px;">暫無報價</div></div>'
+    chg = data["chg"]
+    pct = data["chg_pct"]
+    c = "#d32f2f" if chg > 0 else ("#2e7d32" if chg < 0 else "#424242")
+    arr = "▲" if chg > 0 else ("▼" if chg < 0 else "▬")
+    k_svg = render_mini_kbar(data["open"], data["high"], data["low"], data["close"])
+    return (
+        f'<div class="idx-box">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">'
+        f'<span style="font-size:12px;font-weight:700;color:#334155;">{title}</span>'
+        f'<span style="font-size:10px;color:#64748b;">{data["time"]}</span>'
+        f'</div>'
+        f'<div style="display:flex;align-items:center;">'
+        f'{k_svg}'
+        f'<div>'
+        f'<div style="font-size:16px;font-weight:800;color:{c};line-height:1.15;">{data["close"]:,.2f}</div>'
+        f'<div style="font-size:11px;font-weight:700;color:{c};">{arr} {chg:+.2f} ({pct:+.2f}%)</div>'
+        f'</div></div></div>'
+    )
+
+market_row_html = (
+    f'<div style="display:flex;gap:8px;margin-bottom:10px;">'
+    f'{format_idx_card("🇹🇼 加權(上市)", twii_data)}'
+    f'{format_idx_card("🏢 櫃買(上櫃)", twoii_data)}'
+    f'</div>'
+)
+st.markdown(market_row_html, unsafe_allow_html=True)
+
+# 4. 預設您的四檔追蹤持股（最後一欄為最新普通股股本：億元）
 default_stocks = {
     "8210 勤誠 (成本 750.0 元)": ("8210", "勤誠", ".TW", 750.0, "AI伺服器 液冷機櫃 GB300", 12.06),
     "2374 佳能 (成本 71.0 元)":  ("2374", "佳能", ".TW", 71.0,  "機器人視覺 車載鏡頭 光學", 28.82),
@@ -63,14 +216,7 @@ else:
 
 ticker_symbol = f"{stock_id}{market_suffix}"
 
-# 3. 資料抓取函式（日內報價快取 60 秒以支援盤中即時查看）
-@st.cache_data(ttl=60)
-def get_realtime_quote(ticker):
-    stock = yf.Ticker(ticker)
-    intra = stock.history(period="5d", interval="5m")
-    daily_5d = stock.history(period="5d", interval="1d")
-    return intra, daily_5d
-
+# 5. 其餘資料抓取與 AI 分析函式
 @st.cache_data(ttl=1800)
 def get_stock_data(ticker, period_years="10y"):
     stock = yf.Ticker(ticker)
@@ -161,47 +307,7 @@ def analyze_global_events_with_ai(api_key, raw_global_news):
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
 
-def render_tw_kbar_svg(open_p, high_p, low_p, close_p):
-    """繪製單行緊湊 SVG 迷你紅K棒 / 綠(黑)K棒（避免 Markdown 縮排誤判為程式碼區塊）"""
-    total_range = high_p - low_p
-    if total_range <= 0:
-        color = "#d32f2f" if close_p >= open_p else "#2e7d32"
-        label = "紅K" if close_p >= open_p else "綠K"
-        return (
-            f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
-            f'<svg width="26" height="46" viewBox="0 0 26 46"><rect x="4" y="21" width="18" height="4" fill="{color}" rx="1"/></svg>'
-            f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span></div>'
-        )
-
-    def to_y(val):
-        return 4 + ((high_p - val) / total_range) * 38
-
-    y_high = to_y(high_p)
-    y_low = to_y(low_p)
-    y_open = to_y(open_p)
-    y_close = to_y(close_p)
-    body_top = min(y_open, y_close)
-    body_height = max(abs(y_close - y_open), 3.0)
-
-    if close_p > open_p:
-        color, label = "#d32f2f", "紅K"
-    elif close_p < open_p:
-        color, label = "#2e7d32", "綠K"
-    else:
-        color, label = "#616161", "平盤"
-
-    return (
-        f'<div style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;margin-right:10px;">'
-        f'<svg width="26" height="46" viewBox="0 0 26 46">'
-        f'<line x1="13" y1="{y_high:.1f}" x2="13" y2="{y_low:.1f}" stroke="{color}" stroke-width="2.2" stroke-linecap="round"/>'
-        f'<rect x="6" y="{body_top:.1f}" width="14" height="{body_height:.1f}" fill="{color}" rx="1.5"/>'
-        f'</svg>'
-        f'<span style="font-size:10px;font-weight:700;color:{color};line-height:1;">{label}</span>'
-        f'</div>'
-    )
-
 def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
-    """計算指定年度（整年度或已公布累計）與最新單季的完整財務指標"""
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
@@ -436,7 +542,7 @@ def build_chip_summary(pivot_inst, margin_df):
         return "目前暫無足夠的近期法人與融資序列資料可供判讀。"
     return "\n".join([f"• {b}" for b in bullets])
 
-# 4. 載入股價與盤中即時數據
+# 6. 載入個股股價與盤中即時數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新即時盤勢..."):
     try:
         hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
@@ -452,7 +558,7 @@ if hist_df.empty:
     st.warning("查無交易資料，請確認股票代號或市場別。")
     st.stop()
 
-# 5. 計算每日即時開盤狀況
+# 7. 計算個股每日即時開盤狀況
 prev_close = float(hist_df["Close"].iloc[-2]) if len(hist_df) >= 2 else float(hist_df["Open"].iloc[-1])
 today_open = float(hist_df["Open"].iloc[-1])
 today_high = float(hist_df["High"].iloc[-1])
@@ -486,7 +592,7 @@ else:
 
 kbar_svg = render_tw_kbar_svg(today_open, today_high, today_low, latest_close)
 
-# 6. 電視看盤風格「每日即時開盤狀況」主卡片（單行緊湊 HTML，避免 Markdown 縮排誤判）
+# 8. 電視看盤風格「個股每日即時開盤狀況」主卡片
 tv_card_html = (
     f'<div class="tv-card">'
     f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">'
@@ -528,7 +634,7 @@ if my_cost > 0:
     )
     st.markdown(cost_bar_html, unsafe_allow_html=True)
 
-# 7. 五大主分頁
+# 9. 五大主分頁
 tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業", "🌍 國際大事"])
 
 # ================= TAB 1: 技術面 =================
