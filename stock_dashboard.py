@@ -98,7 +98,7 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
     請產出 4 到 5 筆最具代表性的 table_rows，去除重複或無關的雜訊新聞。
     """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
     )
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
