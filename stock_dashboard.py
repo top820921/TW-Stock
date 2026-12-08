@@ -195,10 +195,10 @@ DEFAULT_WATCHLIST = [
     {"id": "8210", "name": "勤誠", "market": ".TW", "cost": 750.0, "kw": "AI伺服器 液冷機櫃 GB300", "cap": 12.06},
     {"id": "2374", "name": "佳能", "market": ".TW", "cost": 71.0,  "kw": "機器人視覺 車載鏡頭 光學", "cap": 28.82},
     {"id": "3032", "name": "偉訓", "market": ".TW", "cost": 71.8,  "kw": "AI電源 水冷機櫃 散熱", "cap": 11.24},
-    {"id": "4585", "name": "達明", "market": ".TW", "cost": 311.0, "kw": "協作機器人 人形機器人 Physical AI", "cap": 11.42},
+    {"id": "4585", "name": "達明", "market": ".TW", "cost": 311.0, "kw": "協作機器人 人形機器人 實體AI", "cap": 11.42},
     {"id": "6285", "name": "啟碁", "market": ".TW", "cost": 0.0,   "kw": "低軌衛星 網通 800G交換器", "cap": 48.20},
     {"id": "2327", "name": "國巨", "market": ".TW", "cost": 0.0,   "kw": "AI被動元件 鉭質電容 感測器", "cap": 51.80},
-    {"id": "2395", "name": "研華", "market": ".TW", "cost": 0.0,   "kw": "邊緣AI 工業電腦 Edge AI", "cap": 86.40},
+    {"id": "2395", "name": "研華", "market": ".TW", "cost": 0.0,   "kw": "邊緣AI 工業電腦", "cap": 86.40},
 ]
 
 def sync_watchlist_to_url(wl):
@@ -460,13 +460,13 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
-        "rev_b": "N/A", "rev_yoy": "N/A",
-        "gm": "N/A", "q_gm": "N/A",
-        "opm": "N/A", "q_opm": "N/A",
-        "npm": "N/A", "q_npm": "N/A",
-        "eps": "N/A", "q_eps": "N/A",
-        "cap_b": f"{preset_cap:.2f}億" if preset_cap > 0 else "N/A",
-        "bvps": "N/A",
+        "rev_b": "無資料", "rev_yoy": "無資料",
+        "gm": "無資料", "q_gm": "無資料",
+        "opm": "無資料", "q_opm": "無資料",
+        "npm": "無資料", "q_npm": "無資料",
+        "eps": "無資料", "q_eps": "無資料",
+        "cap_b": f"{preset_cap:.2f}億" if preset_cap > 0 else "無資料",
+        "bvps": "無資料",
         "num_yoy": None, "num_gm": None, "num_q_gm": None,
         "num_opm": None, "num_q_opm": None, "num_eps": None, "num_q_eps": None
     }
@@ -516,7 +516,7 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
             if not yr_df.empty:
                 q_count = len(yr_df)
                 max_q = (yr_df.index[-1].month - 1) // 3 + 1
-                out["period_tag"] = f"{target_year}全年" if q_count >= 4 else f"{target_year}Q1~Q{max_q}"
+                out["period_tag"] = f"{target_year}全年" if q_count >= 4 else f"{target_year}第1~{max_q}季"
 
                 rev_yr = rev[yr_df.index].sum()
                 if pd.notna(rev_yr) and rev_yr > 0:
@@ -626,7 +626,7 @@ def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min
         else:
             bullets.append(f"**獲利結構穩定：** {yr_data['latest_q_tag']}毛利率 **{q_gm:.1f}%**、營益率 **{q_opm:.1f}%**，本業獲利能力維持穩健水準。")
     elif q_eps is not None:
-        bullets.append(f"**最新單季獲利：** {yr_data['latest_q_tag']}單季 EPS 為 **{q_eps:.2f} 元**。")
+        bullets.append(f"**最新單季獲利：** {yr_data['latest_q_tag']}單季每股盈餘（EPS）為 **{q_eps:.2f} 元**。")
 
     if pe_now and 0 < pe_now < 200 and pe_min_num and pe_max_num and pe_max_num > pe_min_num:
         pos = (pe_now - pe_min_num) / (pe_max_num - pe_min_num)
@@ -638,7 +638,7 @@ def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min
             zone = "偏高樂觀區（上緣）"
         bullets.append(f"**估值位階評估：** 目前本益比 **{pe_now:.1f} 倍**，對照 {selected_year} 年歷史區間（{pe_min_num:.1f}～{pe_max_num:.1f} 倍）處於**{zone}**。")
     elif pb_now:
-        bullets.append(f"**淨值比估值參考：** 目前股價淨值比（P/B）為 **{pb_now:.2f} 倍**，可搭配最新單季 EPS 轉盈進度評估下檔支撐。")
+        bullets.append(f"**淨值比估值參考：** 目前股價淨值比為 **{pb_now:.2f} 倍**，可搭配最新單季獲利進度評估下檔支撐。")
 
     if not bullets:
         return "目前財報與估值資料仍在彙整中，可切換不同查詢年度觀察歷年獲利變化。"
@@ -802,7 +802,7 @@ with tab1:
     bias_20 = ((latest_close - curr_ma20) / curr_ma20) * 100
 
     t_col1, t_col2 = st.columns(2)
-    t_col1.metric("月線 (20MA)", f"{curr_ma20:.2f} 元", "站上月線 (轉強)" if latest_close > curr_ma20 else "月線之下 (偏弱)")
+    t_col1.metric("月線（20日均線）", f"{curr_ma20:.2f} 元", "站上月線 (轉強)" if latest_close > curr_ma20 else "月線之下 (偏弱)")
     t_col2.metric("20日乖離率", f"{bias_20:+.2f}%", f"季線 {curr_ma60:.1f} 元")
 
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.75, 0.25])
@@ -812,9 +812,9 @@ with tab1:
         increasing_line_color="#ef5350", decreasing_line_color="#26a69a"
     ), row=1, col=1)
 
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA5"], line=dict(color="orange", width=1.2), name="5MA"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA20"], line=dict(color="#2962ff", width=1.6), name="20MA(月)"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA60"], line=dict(color="#9c27b0", width=1.6), name="60MA(季)"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA5"], line=dict(color="orange", width=1.2), name="5日均線(週)"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA20"], line=dict(color="#2962ff", width=1.6), name="20日均線(月)"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot["MA60"], line=dict(color="#9c27b0", width=1.6), name="60日均線(季)"), row=1, col=1)
 
     if my_cost > 0:
         fig.add_hline(
@@ -822,7 +822,7 @@ with tab1:
             annotation_text=f"您的成本 {my_cost}", annotation_position="top left", row=1, col=1
         )
 
-    fig.add_trace(go.Bar(x=df_plot.index, y=df_plot["Volume"] / 1000, name="量(張)", marker_color="#90a4ae"), row=2, col=1)
+    fig.add_trace(go.Bar(x=df_plot.index, y=df_plot["Volume"] / 1000, name="成交量(張)", marker_color="#90a4ae"), row=2, col=1)
     fig.update_layout(
         height=440,
         margin=dict(l=5, r=5, t=10, b=10),
@@ -845,15 +845,15 @@ with tab2:
     available_years = sorted(hist_years_df.index.year.unique().tolist(), reverse=True)
 
     default_idx = 1 if (len(available_years) > 1 and available_years[0] == datetime.now().year) else 0
-    selected_year = st.selectbox("📅 選擇查詢年度（同步切換財報與 PE 區間）：", available_years, index=default_idx)
+    selected_year = st.selectbox("📅 選擇查詢年度（同步切換財報與本益比區間）：", available_years, index=default_idx)
 
     yr_data = get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, selected_year)
 
     year_prices = hist_years_df[hist_years_df.index.year == selected_year]
-    max_price_str, min_price_str = "N/A", "N/A"
-    pe_max_str, pe_min_str, pe_avg_str = "N/A", "N/A", "N/A"
+    max_price_str, min_price_str = "無資料", "無資料"
+    pe_max_str, pe_min_str, pe_avg_str = "無資料", "無資料", "無資料"
     pe_min_num, pe_max_num = None, None
-    pe_note = f"※ {selected_year} 年 PE 區間依各季滾動四季（TTM）真實 EPS 計算。"
+    pe_note = f"※ {selected_year} 年本益比區間依各季滾動四季（TTM）真實每股盈餘計算。"
 
     if not year_prices.empty:
         max_p = year_prices["High"].max()
@@ -888,12 +888,12 @@ with tab2:
                         pe_min_str = f"{pe_min_num:.1f}倍"
                         pe_avg_str = f"{(valid_pe['Close'] / valid_pe['ttm_eps']).mean():.1f}倍"
                     elif (merged["ttm_eps"] <= 0).any():
-                        pe_max_str = pe_min_str = pe_avg_str = "虧損無PE"
-                        pe_note = f"※ {selected_year} 年滾動四季 EPS 為負值，故不計算本益比。"
+                        pe_max_str = pe_min_str = pe_avg_str = "虧損無本益比"
+                        pe_note = f"※ {selected_year} 年滾動四季每股盈餘為負值，故不計算本益比。"
         except Exception:
             pass
 
-        if pe_max_str == "N/A":
+        if pe_max_str == "無資料":
             curr_eps = info_dict.get("trailingEps")
             if curr_eps and curr_eps > 0:
                 pe_max_num = float(max_p / curr_eps)
@@ -901,7 +901,7 @@ with tab2:
                 pe_max_str = f"{pe_max_num:.1f}倍"
                 pe_min_str = f"{pe_min_num:.1f}倍"
                 pe_avg_str = f"{(year_prices['Close'].mean() / curr_eps):.1f}倍"
-                pe_note = "※ 新掛牌股缺乏完整四季歷史季報，暫以最新近四季 EPS 估算。"
+                pe_note = "※ 新掛牌股缺乏完整四季歷史季報，暫以最新近四季每股盈餘估算。"
 
     pe_now = info_dict.get("trailingPE")
     fwd_pe_now = info_dict.get("forwardPE")
@@ -918,29 +918,29 @@ with tab2:
         {"項目": "毛利率", yr_data["period_tag"]: yr_data["gm"], yr_data["latest_q_tag"]: yr_data["q_gm"]},
         {"項目": "營益率", yr_data["period_tag"]: yr_data["opm"], yr_data["latest_q_tag"]: yr_data["q_opm"]},
         {"項目": "淨利率", yr_data["period_tag"]: yr_data["npm"], yr_data["latest_q_tag"]: yr_data["q_npm"]},
-        {"項目": "EPS", yr_data["period_tag"]: yr_data["eps"], yr_data["latest_q_tag"]: yr_data["q_eps"]},
+        {"項目": "每股盈餘(EPS)", yr_data["period_tag"]: yr_data["eps"], yr_data["latest_q_tag"]: yr_data["q_eps"]},
         {"項目": "股本", yr_data["period_tag"]: yr_data["cap_b"], yr_data["latest_q_tag"]: "—"},
         {"項目": "每股淨值", yr_data["period_tag"]: yr_data["bvps"], yr_data["latest_q_tag"]: "—"},
     ]
     st.table(pd.DataFrame(fin_rows).set_index("項目"))
 
-    st.markdown(f"**📈 {selected_year} 年股價區間與本益比（PE）估值表**")
+    st.markdown(f"**📈 {selected_year} 年股價區間與本益比估值表**")
     val_rows = [
         {
             f"{selected_year}歷史區間": f"最高價：{max_price_str}",
-            "目前即時估值": f"本益比：{pe_now:.1f}倍" if (pe_now and 0 < pe_now < 200) else "本益比：N/A"
+            "目前即時估值": f"本益比：{pe_now:.1f}倍" if (pe_now and 0 < pe_now < 200) else "本益比：無資料"
         },
         {
             f"{selected_year}歷史區間": f"最低價：{min_price_str}",
-            "目前即時估值": f"預估PE：{fwd_pe_now:.1f}倍" if (fwd_pe_now and 0 < fwd_pe_now < 200) else "預估PE：N/A"
+            "目前即時估值": f"預估本益比：{fwd_pe_now:.1f}倍" if (fwd_pe_now and 0 < fwd_pe_now < 200) else "預估本益比：無資料"
         },
         {
-            f"{selected_year}歷史區間": f"最高PE：{pe_max_str}",
-            "目前即時估值": f"淨值比：{pb_now:.2f}倍" if pb_now else "淨值比：N/A"
+            f"{selected_year}歷史區間": f"最高本益比：{pe_max_str}",
+            "目前即時估值": f"淨值比：{pb_now:.2f}倍" if pb_now else "淨值比：無資料"
         },
         {
-            f"{selected_year}歷史區間": f"平均PE：{pe_avg_str}／低{pe_min_str}",
-            "目前即時估值": f"殖利率：{div_now:.2f}%" if div_now else "殖利率：N/A"
+            f"{selected_year}歷史區間": f"平均本益比：{pe_avg_str}／低{pe_min_str}",
+            "目前即時估值": f"殖利率：{div_now:.2f}%" if div_now else "殖利率：無資料"
         }
     ]
     st.table(pd.DataFrame(val_rows))
@@ -953,11 +953,22 @@ with tab3:
         pivot_inst = pd.DataFrame()
         margin_df = pd.DataFrame()
 
+        # 三大法人英文代號 -> 繁體中文對照表
+        INST_NAME_MAP = {
+            "Foreign_Investor": "外資",
+            "Investment_Trust": "投信",
+            "Dealer_self": "自營商(自行)",
+            "Dealer_Hedging": "自營商(避險)",
+            "Foreign_Dealer_Self": "外資自營商",
+        }
+
         if not df_inst.empty:
             df_inst["net_shares"] = (df_inst["buy"] - df_inst["sell"]) / 1000
+            df_inst["法人名稱"] = df_inst["name"].map(INST_NAME_MAP).fillna(df_inst["name"])
             pivot_inst = df_inst.pivot_table(
-                index="date", columns="name", values="net_shares", aggfunc="sum"
+                index="date", columns="法人名稱", values="net_shares", aggfunc="sum"
             ).fillna(0)
+            pivot_inst.index.name = "日期"
 
         if not df_margin.empty and "MarginPurchaseTodayBalance" in df_margin.columns:
             margin_df = df_margin[["date", "MarginPurchaseTodayBalance"]].copy()
@@ -971,7 +982,8 @@ with tab3:
         if not pivot_inst.empty:
             st.bar_chart(pivot_inst.tail(22), height=260)
             with st.expander("📋 查看近 10 日法人買賣超明細表"):
-                st.dataframe(pivot_inst.tail(10).sort_index(ascending=False), use_container_width=True)
+                detail_inst_df = pivot_inst.tail(10).sort_index(ascending=False).reset_index()
+                st.dataframe(detail_inst_df, use_container_width=True, hide_index=True)
         else:
             st.info("暫無近期三大法人資料（興櫃或假日未更新）。")
 
@@ -988,7 +1000,7 @@ with tab3:
 with tab4:
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
-        api_key = st.text_input("🔑 請輸入 Gemini API Key（設定於 Secrets 可免每次輸入）：", type="password", key="api_key_tab4")
+        api_key = st.text_input("🔑 請輸入 Gemini API 金鑰（設定於金鑰管理可免每次輸入）：", type="password", key="api_key_tab4")
 
     stock_news = get_google_news(f"{stock_name} {stock_id} 股票", max_items=6)
     ind_news = get_google_news(f"{industry_kw} 產業 趨勢", max_items=5)
@@ -1015,7 +1027,7 @@ with tab4:
                 st.warning(f"AI 分析暫時發生錯誤，以下為您顯示原始新聞清單（錯誤原因：{e}）")
 
     elif not api_key:
-        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請設定於 Streamlit Secrets 以啟用 AI 分析功能。")
+        st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請設定於網頁金鑰管理以啟用 AI 分析功能。")
 
     with st.expander("📰 點擊展開原始新聞來源連結"):
         for item in all_news:
@@ -1026,7 +1038,7 @@ with tab5:
     st.markdown("**🌍 今日與近期影響投資的國際大事精選**")
     api_key_global = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key_global:
-        api_key_global = st.text_input("🔑 請輸入 Gemini API Key：", type="password", key="api_key_tab5")
+        api_key_global = st.text_input("🔑 請輸入 Gemini API 金鑰：", type="password", key="api_key_tab5")
 
     macro_news = get_google_news("美股 聯準會 全球經濟 股市", max_items=6)
     tech_geo_news = get_google_news("AI 晶片 關稅 國際財經 重大", max_items=6)
@@ -1070,11 +1082,11 @@ with tab6:
 
     api_key_intel = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key_intel:
-        api_key_intel = st.text_input("🔑 請輸入 Gemini API Key：", type="password", key="api_key_tab6")
+        api_key_intel = st.text_input("🔑 請輸入 Gemini API 金鑰：", type="password", key="api_key_tab6")
 
     if st.button("🤖 一鍵生成今日持股盤前情報簡報", type="primary", use_container_width=True):
         if not api_key_intel:
-            st.warning("💡 請先設定 `GEMINI_API_KEY`（於 Streamlit Secrets 或上方輸入框）。")
+            st.warning("💡 請先設定 `GEMINI_API_KEY`（於網頁金鑰管理或上方輸入框）。")
         else:
             with st.spinner("🕵️ 情報員正在逐檔掃描最新重訊、營收公告與產業新聞..."):
                 try:
