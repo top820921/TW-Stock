@@ -190,7 +190,7 @@ market_row_html = (
 )
 st.markdown(market_row_html, unsafe_allow_html=True)
 
-# 4. 自選股清單管理系統（擴充為七檔核心持股，支援新增、刪除、修改成本與網址書籤同步保存）
+# 4. 自選股清單管理系統
 DEFAULT_WATCHLIST = [
     {"id": "8210", "name": "勤誠", "market": ".TW", "cost": 750.0, "kw": "AI伺服器 液冷機櫃 GB300", "cap": 12.06},
     {"id": "2374", "name": "佳能", "market": ".TW", "cost": 71.0,  "kw": "機器人視覺 車載鏡頭 光學", "cap": 28.82},
@@ -223,7 +223,6 @@ if "watchlist" not in st.session_state:
 
 watchlist = st.session_state.watchlist
 
-# 建立下拉選單項目
 option_labels = []
 for item in watchlist:
     cost_txt = f" (成本 {item['cost']:.1f} 元)" if item["cost"] > 0 else " (觀察中)"
@@ -236,7 +235,6 @@ selected_idx = st.selectbox(
     format_func=lambda i: option_labels[i]
 )
 
-# 自選股管理摺疊面板（平時收合不佔版面，點開可新增 / 刪除 / 修改成本 / 還原預設）
 with st.expander("⚙️ 管理自選股清單（新增／刪除／修改成本）"):
     st.markdown("**➕ 新增自選股**")
     add_c1, add_c2 = st.columns(2)
@@ -304,7 +302,6 @@ with st.expander("⚙️ 管理自選股清單（新增／刪除／修改成本�
             del st.query_params["wl"]
         st.rerun()
 
-# 取得當前選擇的股票參數
 if selected_idx == len(watchlist):
     col_in1, col_in2 = st.columns(2)
     with col_in1:
@@ -427,7 +424,7 @@ def analyze_global_events_with_ai(api_key, raw_global_news):
 
 @st.cache_data(ttl=1800)
 def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
-    """新增：七檔持股每日盤前情報員深度簡報"""
+    """七檔持股每日盤前情報員深度簡報"""
     client = genai.Client(api_key=api_key)
     prompt = f"""
     你是一位專屬的台股首席情報員。投資人持有七檔核心持股：勤誠(8210)、佳能(2374)、偉訓(3032)、達明(4585)、啟碁(6285)、國巨(2327)、研華(2395)。
@@ -690,8 +687,7 @@ def build_chip_summary(pivot_inst, margin_df):
     if not bullets:
         return "目前暫無足夠的近期法人與融資序列資料可供判讀。"
     return "\n".join([f"• {b}" for b in bullets])
-
-# 6. 載入個股股價與盤中即時數據
+    # 6. 載入個股股價與盤中即時數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新即時盤勢..."):
     try:
         hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
@@ -707,7 +703,7 @@ if hist_df.empty:
     st.warning("查無交易資料，請確認股票代號或市場別。")
     st.stop()
 
-# 7. 計算個股每日即時開盤狀況（確保過濾 NaN 避免盤後/凌晨顯示 nan）
+# 7. 計算個股每日即時開盤狀況
 prev_close = float(hist_df["Close"].iloc[-2]) if len(hist_df) >= 2 else float(hist_df["Open"].iloc[-1])
 today_open = float(hist_df["Open"].iloc[-1]) if pd.notna(hist_df["Open"].iloc[-1]) else float(hist_df["Close"].iloc[-1])
 today_high = float(hist_df["High"].iloc[-1]) if pd.notna(hist_df["High"].iloc[-1]) else float(hist_df["Close"].iloc[-1])
@@ -783,7 +779,7 @@ if my_cost > 0:
     )
     st.markdown(cost_bar_html, unsafe_allow_html=True)
 
-# 9. 六大主分頁（完整保留原有五大分頁 + 額外掛上七檔情報員）
+# 9. 六大主分頁
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "📈 技術線圖", "📊 基本面", "🏦 籌碼面", "🤖 AI產業", "🌍 國際大事", "🕵️ 七檔情報員"
 ])
@@ -1075,7 +1071,7 @@ with tab5:
         for item in global_all:
             st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
 
-# ================= TAB 6: 七檔持股每日情報員（新增外掛） =================
+# ================= TAB 6: 七檔持股每日情報員 =================
 with tab6:
     st.markdown("**🕵️ 核心持股每日盤前情報員**")
     st.caption("自動掃描清單內所有持股的最新重訊、法說與供應鏈動態（避免報紙漏接）")
