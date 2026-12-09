@@ -501,7 +501,8 @@ def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
     )
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
-    def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
+
+def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
@@ -650,7 +651,7 @@ def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
     return out
 
 def build_technical_summary(df_tech, latest_close, my_cost):
-    """新增：技術面均線排列、量價結構與支撐壓力趨勢分析"""
+    """技術面均線排列、量價結構與支撐壓力趨勢分析"""
     if df_tech.empty or len(df_tech) < 20:
         return "目前歷史交易日資料不足，暫無法完整判讀技術面均線趨勢。"
 
@@ -661,7 +662,6 @@ def build_technical_summary(df_tech, latest_close, my_cost):
     ma20_slope = "翻揚向上" if ma20 > ma20_prev5 else "下彎走平"
 
     bullets = []
-    # 1. 均線架構與波段趨勢
     if pd.notna(ma60):
         if latest_close > ma5 > ma20 > ma60:
             trend = "🔴 強勢多頭排列（短中長期均線全數向上發散）"
@@ -680,7 +680,6 @@ def build_technical_summary(df_tech, latest_close, my_cost):
         pos_txt = "站上月線偏多" if latest_close > ma20 else "位於月線之下整理"
         bullets.append(f"**均線趨勢架構：** 目前股價{pos_txt}（月線 {ma20:.1f} 元，{ma20_slope}）。")
 
-    # 2. 量價配合動能
     vol_5 = df_tech["Volume"].tail(5).mean()
     vol_20 = df_tech["Volume"].tail(20).mean()
     price_5d_chg = latest_close - df_tech["Close"].iloc[-6] if len(df_tech) >= 6 else 0
@@ -696,7 +695,6 @@ def build_technical_summary(df_tech, latest_close, my_cost):
             vp_txt = f"🟢 **帶量下殺調節**（近 5 日量能放大至月均量 {vol_ratio:.1f} 倍且收黑，短線籌碼仍待消化）"
         bullets.append(f"**量價動能檢視：** {vp_txt}。")
 
-    # 3. 關鍵支撐、壓力與持股位階
     recent_20 = df_tech.tail(20)
     sup_20 = recent_20["Low"].min()
     res_20 = recent_20["High"].max()
@@ -1119,7 +1117,7 @@ with tab4:
         raw_news_list = [f"- [{item.get('news_tag', '近期')} {item.get('tw_date', '')}] {item.title}" for item in all_news]
         raw_news_text = "\n".join(raw_news_list)
 
-        with st.spinner(f"🤖 AI 正在整合近 14 日動態（70%）與年度重大背景（30%）..."):
+        with st.spinner("🤖 AI 正在整合近 14 日動態（70%）與年度重大背景（30%）..."):
             try:
                 ai_result = analyze_news_with_ai(
                     api_key, stock_id, stock_name, my_cost, latest_close, raw_news_text
