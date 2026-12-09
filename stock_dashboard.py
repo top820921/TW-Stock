@@ -1250,4 +1250,3 @@ with tab6:
                             st.markdown(f"• [{e.title}]({e.link}) <small style='color:gray'>({e.get('tw_date', '')})</small>", unsafe_allow_html=True)
                     else:
                         st.caption("近 14 天無重大新聞")
-                        
