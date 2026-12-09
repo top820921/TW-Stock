@@ -329,7 +329,7 @@ else:
 
 ticker_symbol = f"{stock_id}{market_suffix}"
 
-# 5. 其餘資料抓取與 AI 分析函式
+# 5. 資料抓取與 AI 分析函式（含雙軌加權新聞引擎）
 @st.cache_data(ttl=1800)
 def get_stock_data(ticker, period_years="10y"):
     stock = yf.Ticker(ticker)
@@ -356,36 +356,81 @@ def get_fundamental_history(stock_no):
     return df_fin, df_bs
 
 @st.cache_data(ttl=1800)
-def get_google_news(query, max_items=6):
-    encoded_query = urllib.parse.quote(query)
+def get_google_news(query, max_items=6, days_limit=14, tag_label="近期動態"):
+    dated_query = f"{query} when:{days_limit}d"
+    encoded_query = urllib.parse.quote(dated_query)
     rss_url = f"https://news.google.com/rss/search?q={encoded_query}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     feed = feedparser.parse(rss_url)
-    return feed.entries[:max_items]
+    cutoff_dt = datetime.now() - timedelta(days=days_limit)
+    valid_entries = []
+    for entry in feed.entries:
+        pub_parsed = getattr(entry, "published_parsed", None)
+        if pub_parsed:
+            pub_dt = datetime(*pub_parsed[:6])
+            if pub_dt < cutoff_dt:
+                continue
+            entry["tw_date"] = (pub_dt + timedelta(hours=8)).strftime("%Y/%m/%d")
+            entry["sort_ts"] = pub_dt.timestamp()
+        else:
+            entry["tw_date"] = "近期"
+            entry["sort_ts"] = 0
+        entry["news_tag"] = tag_label
+        valid_entries.append(entry)
+    valid_entries.sort(key=lambda x: x["sort_ts"], reverse=True)
+    return valid_entries[:max_items]
+
+@st.cache_data(ttl=1800)
+def get_weighted_stock_news(stock_name, stock_id, industry_kw):
+    """雙軌權重抓取：70% 近14天即時動態 + 30% 半年內高權重重大背景"""
+    recent_stock = get_google_news(f"{stock_name} {stock_id} 營收 OR 財報 OR 法說 OR 訂單 OR 股票", max_items=5, days_limit=14, tag_label="近期動態")
+    recent_ind = get_google_news(f"{industry_kw} 產業 趨勢", max_items=3, days_limit=14, tag_label="近期產業")
+
+    # 半年內重大事件（排除純短線漲跌播報，聚焦結構性大事件）
+    major_raw = get_google_news(
+        f"{stock_name} {stock_id} 併購 OR 擴廠 OR 認證 OR 訴訟 OR 破產 OR 減資 OR 增資 OR 產能",
+        max_items=6, days_limit=180, tag_label="年度重大背景"
+    )
+    noise_words = ["漲停", "跌停", "盤中", "外資買超", "投信買超", "三大法人", "股價表現"]
+    seen_titles = {e.title[:16] for e in (recent_stock + recent_ind)}
+    major_filtered = []
+    for m in major_raw:
+        if m.title[:16] in seen_titles:
+            continue
+        if any(nw in m.title for nw in noise_words):
+            continue
+        seen_titles.add(m.title[:16])
+        major_filtered.append(m)
+        if len(major_filtered) >= 3:
+            break
+
+    return recent_stock + recent_ind, major_filtered
 
 @st.cache_data(ttl=3600)
 def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, raw_news_text):
+    today_str = datetime.now().strftime("%Y/%m/%d")
     client = genai.Client(api_key=api_key)
     prompt = f"""
-    你是一位專業的台股產業分析師。請根據以下剛剛抓取到的最新即時新聞標題，針對【{stock_name} ({stock_id})】進行整理與分析。
+    你是一位專業的台股產業分析師。今天是 {today_str}。請根據以下「雙軌權重新聞列表（70% 近14天即時動態 ＋ 30% 半年內年度重大背景）」，針對【{stock_name} ({stock_id})】進行整理與分析。
     目前市價：{latest_price:.2f} 元，投資人持有成本：{my_cost:.2f} 元。
 
-    【最新抓取新聞列表】：
+    【抓取新聞列表】：
     {raw_news_text}
 
     請嚴格以 JSON 格式回傳分析結果（不要包含 markdown 標記 ```json），格式如下：
     {{
-      "overall_sentiment": "偏多 / 中性震盪 / 偏空（三選一）",
-      "executive_summary": "用2~3句話白話總結目前個股與所屬產業的核心動態，並針對投資人成本位階給予簡短操作提醒。",
+      "overall_sentiment": "偏多 / 中性震盪 / 偏空（三選一，以近14天營運與營收動態為主）",
+      "executive_summary": "用2~3句話白話總結：先講近14天最新營運與產業動態，再簡要說明重大背景事件目前的延續進度（務必標明發生月份），最後針對投資人成本位階給予操作提醒。",
       "table_rows": [
         {{
-          "面向": "例如：營收財報 / 產業趨勢 / 政策風險 / 客戶訂單",
-          "最新動態摘要": "將同類新聞濃縮成一句精準重點（25字以內）",
+          "屬性與時間地點": "標明性質、日期與發生地點（例如：🔴 近期・12/08・台灣 或 📌 重大背景・08/05・美國）",
+          "面向": "營收財報 / 產業趨勢 / 營運訂單 / 重大事件追蹤",
+          "動態摘要": "濃縮成一句精準重點（25字以內）；若為重大背景事件，請說明對年底或明年的後續影響，勿重述當年單日漲跌",
           "多空解讀": "🔴 利多 / 🟡 中性 / 🟢 利空",
-          "對股價實質影響": "說明是短線情緒波動，還是2027年實質獲利動能（30字以內）"
+          "對股價實質影響": "說明短線催化或中長線實質獲利動能（28字以內）"
         }}
       ]
     }}
-    請產出 4 到 5 筆最具代表性的 table_rows，去除重複或無關的雜訊新聞。（注意：請依台股習慣，利多用 🔴 紅燈、利空用 🟢 綠燈）
+    請產出 4 到 5 筆 table_rows（維持約 3 筆近期動態 + 1～2 筆重大背景事件的比例），去除重複雜訊。（依台股習慣，利多用 🔴 紅燈、利空用 🟢 綠燈）
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -396,11 +441,12 @@ def analyze_news_with_ai(api_key, stock_id, stock_name, my_cost, latest_price, r
 
 @st.cache_data(ttl=3600)
 def analyze_global_events_with_ai(api_key, raw_global_news):
+    today_str = datetime.now().strftime("%Y/%m/%d")
     client = genai.Client(api_key=api_key)
     prompt = f"""
-    你是一位專門為台股投資人整理晨間國際重點的財經編輯。請從以下今日與近期國際新聞標題中，挑選出最可能影響股市與科技投資的 4 到 5 件國際大事，用「極簡、白話、好讀」的方式整理。
+    你是一位專門為台股投資人整理晨間國際重點的財經編輯。今天是 {today_str}。請從以下近7日國際新聞標題中，挑選出最可能影響股市與科技投資的 4 到 5 件最新國際大事，用「極簡、白話、好讀」的方式整理。
 
-    【近期國際新聞列表】：
+    【近7日國際新聞列表】：
     {raw_global_news}
 
     請嚴格以 JSON 格式回傳（不要包含 markdown 標記 ```json），格式如下：
@@ -409,6 +455,7 @@ def analyze_global_events_with_ai(api_key, raw_global_news):
       "events": [
         {{
           "title": "事件精簡標題（15字以內）",
+          "time_location": "具體日期・國家或地區（例如：12/09・美國華府）",
           "impact_tag": "🔴 偏多刺激 / 🟢 偏空警戒 / 🟡 中性觀察",
           "summary": "一句白話說明發生什麼事及對台股/科技股的影響（35字以內）"
         }}
@@ -425,10 +472,11 @@ def analyze_global_events_with_ai(api_key, raw_global_news):
 @st.cache_data(ttl=1800)
 def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
     """七檔持股每日盤前情報員深度簡報"""
+    today_str = datetime.now().strftime("%Y/%m/%d")
     client = genai.Client(api_key=api_key)
     prompt = f"""
-    你是一位專屬的台股首席情報員。投資人持有七檔核心持股：勤誠(8210)、佳能(2374)、偉訓(3032)、達明(4585)、啟碁(6285)、國巨(2327)、研華(2395)。
-    請根據以下剛剛從各財經新聞與公開資訊關鍵字抓回來的最新標題，整理一份『每日盤前持股動向簡報』，特別幫投資人抓出一般財經報紙較少頭條報導的冷門重訊、法說重點與供應鏈動態。
+    你是一位專屬的台股首席情報員。今天是 {today_str}。投資人持有七檔核心持股：勤誠(8210)、佳能(2374)、偉訓(3032)、達明(4585)、啟碁(6285)、國巨(2327)、研華(2395)。
+    請根據以下剛剛從各財經新聞與公開資訊關鍵字抓回來的「近14天最新標題」，整理一份『每日盤前持股動向簡報』。
 
     【各檔最新抓取新聞】：
     {portfolio_news_text}
@@ -439,8 +487,9 @@ def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
       "stocks": [
         {{
           "code_name": "8210 勤誠",
+          "time_location": "具體日期・發生地點（例如：12/08・台灣，無新訊則寫 近期・台灣）",
           "signal": "🔴 利多催化 / 🟡 持平觀察 / 🟢 留意風險",
-          "headline": "一句話提煉該股最新實質動態、營收或供應鏈重點（35字以內）；若近期無重大新聞則寫『近期無重大突發重訊，維持既有出貨節奏，建議追蹤月營收與法說動態』。"
+          "headline": "一句話提煉該股最新實質動態、營收或供應鏈重點（35字以內）；若近兩週無重大新聞則寫『近兩週無重大突發重訊，維持既有出貨節奏，建議追蹤月營收與法說動態』。"
         }}
       ]
     }}
@@ -452,8 +501,7 @@ def generate_portfolio_intel_briefing(api_key, portfolio_news_text):
     )
     clean_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
     return json.loads(clean_text)
-
-def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
+    def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, target_year):
     out = {
         "period_tag": f"{target_year}全年",
         "latest_q_tag": "最新單季",
@@ -601,6 +649,68 @@ def get_yearly_fundamentals(df_fin, df_bs, info_dict, latest_close, preset_cap, 
 
     return out
 
+def build_technical_summary(df_tech, latest_close, my_cost):
+    """新增：技術面均線排列、量價結構與支撐壓力趨勢分析"""
+    if df_tech.empty or len(df_tech) < 20:
+        return "目前歷史交易日資料不足，暫無法完整判讀技術面均線趨勢。"
+
+    ma5 = df_tech["MA5"].iloc[-1]
+    ma20 = df_tech["MA20"].iloc[-1]
+    ma60 = df_tech["MA60"].iloc[-1]
+    ma20_prev5 = df_tech["MA20"].iloc[-6] if len(df_tech) >= 25 else ma20
+    ma20_slope = "翻揚向上" if ma20 > ma20_prev5 else "下彎走平"
+
+    bullets = []
+    # 1. 均線架構與波段趨勢
+    if pd.notna(ma60):
+        if latest_close > ma5 > ma20 > ma60:
+            trend = "🔴 強勢多頭排列（短中長期均線全數向上發散）"
+        elif latest_close > ma20 and latest_close > ma60:
+            trend = "🔴 中多格局確立（站穩月線與季線之上，拉回找買點）"
+        elif latest_close > ma20 and latest_close <= ma60:
+            trend = "🟡 跌深反彈轉強（已突破月線，正在挑戰季線反壓）"
+        elif latest_close <= ma20 and latest_close > ma60:
+            trend = "🟡 高檔回測整理（跌破月線轉弱，回測季線中長線支撐）"
+        elif latest_close < ma5 < ma20 < ma60:
+            trend = "🟢 空頭排列弱勢（均線蓋頭反壓，等待止跌打底訊號）"
+        else:
+            trend = "🟡 均線糾結築底（短線方向未明，觀察帶量突破方向）"
+        bullets.append(f"**均線趨勢架構：** {trend}。目前月線（{ma20:.1f} 元）呈現**{ma20_slope}**，季線位於 **{ma60:.1f} 元**。")
+    else:
+        pos_txt = "站上月線偏多" if latest_close > ma20 else "位於月線之下整理"
+        bullets.append(f"**均線趨勢架構：** 目前股價{pos_txt}（月線 {ma20:.1f} 元，{ma20_slope}）。")
+
+    # 2. 量價配合動能
+    vol_5 = df_tech["Volume"].tail(5).mean()
+    vol_20 = df_tech["Volume"].tail(20).mean()
+    price_5d_chg = latest_close - df_tech["Close"].iloc[-6] if len(df_tech) >= 6 else 0
+    if vol_20 > 0:
+        vol_ratio = vol_5 / vol_20
+        if price_5d_chg > 0 and vol_ratio >= 1.2:
+            vp_txt = f"🔴 **價漲量增攻擊**（近 5 日均量為月均量 {vol_ratio:.1f} 倍，買盤推升力道積極）"
+        elif price_5d_chg > 0 and vol_ratio < 0.85:
+            vp_txt = f"🟡 **價漲量縮背離**（反彈量能僅月均量 {vol_ratio:.1f} 倍，追價意願較謹慎，留意前高反壓）"
+        elif price_5d_chg <= 0 and vol_ratio < 0.85:
+            vp_txt = f"🟡 **價跌量縮惜售**（量能萎縮至月均量 {vol_ratio:.1f} 倍，賣壓逐步減輕，觀察止穩紅K）"
+        else:
+            vp_txt = f"🟢 **帶量下殺調節**（近 5 日量能放大至月均量 {vol_ratio:.1f} 倍且收黑，短線籌碼仍待消化）"
+        bullets.append(f"**量價動能檢視：** {vp_txt}。")
+
+    # 3. 關鍵支撐、壓力與持股位階
+    recent_20 = df_tech.tail(20)
+    sup_20 = recent_20["Low"].min()
+    res_20 = recent_20["High"].max()
+    bias_20 = ((latest_close - ma20) / ma20) * 100
+    cost_note = ""
+    if my_cost > 0:
+        if latest_close >= my_cost:
+            cost_note = f"；已站上您的成本（{my_cost:.1f} 元），可沿 5 日或 20 日均線移動停利"
+        else:
+            cost_note = f"；您的成本（{my_cost:.1f} 元）位於上方，需先帶量突破月線與前高壓力"
+    bullets.append(f"**支撐與壓力區間：** 近 20 日低點支撐 **{sup_20:.1f} 元**、波段高點壓力 **{res_20:.1f} 元**（目前月線乖離率 {bias_20:+.1f}%{cost_note}）。")
+
+    return "\n".join([f"• {b}" for b in bullets])
+
 def build_fundamental_summary(stock_name, yr_data, selected_year, pe_now, pe_min_num, pe_max_num, pb_now):
     bullets = []
     yoy = yr_data.get("num_yoy")
@@ -687,7 +797,8 @@ def build_chip_summary(pivot_inst, margin_df):
     if not bullets:
         return "目前暫無足夠的近期法人與融資序列資料可供判讀。"
     return "\n".join([f"• {b}" for b in bullets])
-    # 6. 載入個股股價與盤中即時數據
+
+# 6. 載入個股股價與盤中即時數據
 with st.spinner(f"正在載入 {stock_id} {stock_name} 最新即時盤勢..."):
     try:
         hist_df, info_dict = get_stock_data(ticker_symbol, "10y")
@@ -786,11 +897,15 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
 
 # ================= TAB 1: 技術面 =================
 with tab1:
-    days_show = st.radio("顯示天數：", [60, 90, 120], index=1, horizontal=True)
     df_tech = hist_df.tail(200).copy()
     df_tech["MA5"] = df_tech["Close"].rolling(window=5).mean()
     df_tech["MA20"] = df_tech["Close"].rolling(window=20).mean()
     df_tech["MA60"] = df_tech["Close"].rolling(window=60).mean()
+
+    tech_summary = build_technical_summary(df_tech, latest_close, my_cost)
+    st.info(f"**🧭 {stock_name} 技術面狀態與趨勢分析**\n\n{tech_summary}")
+
+    days_show = st.radio("顯示天數：", [60, 90, 120], index=1, horizontal=True)
     df_plot = df_tech.tail(days_show)
 
     curr_ma20 = df_plot["MA20"].iloc[-1]
@@ -949,7 +1064,6 @@ with tab3:
         pivot_inst = pd.DataFrame()
         margin_df = pd.DataFrame()
 
-        # 三大法人英文代號 -> 繁體中文對照表
         INST_NAME_MAP = {
             "Foreign_Investor": "外資",
             "Investment_Trust": "投信",
@@ -992,70 +1106,72 @@ with tab3:
     except Exception as e:
         st.warning(f"籌碼資料暫時無法取得：{e}")
 
-# ================= TAB 4: AI 個股與產業分析 =================
+# ================= TAB 4: AI 個股與產業分析（70% 近期 + 30% 重大背景） =================
 with tab4:
     api_key = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key:
         api_key = st.text_input("🔑 請輸入 Gemini API 金鑰（設定於金鑰管理可免每次輸入）：", type="password", key="api_key_tab4")
 
-    stock_news = get_google_news(f"{stock_name} {stock_id} 股票", max_items=6)
-    ind_news = get_google_news(f"{industry_kw} 產業 趨勢", max_items=5)
-    all_news = stock_news + ind_news
+    recent_list, major_list = get_weighted_stock_news(stock_name, stock_id, industry_kw)
+    all_news = recent_list + major_list
 
     if all_news and api_key:
-        raw_news_list = [f"- {item.title} ({item.published})" for item in all_news]
+        raw_news_list = [f"- [{item.get('news_tag', '近期')} {item.get('tw_date', '')}] {item.title}" for item in all_news]
         raw_news_text = "\n".join(raw_news_list)
 
-        with st.spinner(f"🤖 AI 正在即時閱讀 {len(all_news)} 則最新新聞並產出分析表..."):
+        with st.spinner(f"🤖 AI 正在整合近 14 日動態（70%）與年度重大背景（30%）..."):
             try:
                 ai_result = analyze_news_with_ai(
                     api_key, stock_id, stock_name, my_cost, latest_close, raw_news_text
                 )
                 sentiment = ai_result.get("overall_sentiment", "中性震盪")
-                st.info(f"**🎯 綜合消息面判讀：{sentiment}**\n\n{ai_result.get('executive_summary', '')}")
+                st.info(f"**🎯 綜合消息面判讀（近 14 日為主＋重大事件追蹤）：{sentiment}**\n\n{ai_result.get('executive_summary', '')}")
 
-                st.markdown("**📊 即時新聞與產業動態整理表**")
+                st.markdown("**📊 雙軌權重消息整理表（含時間與發生地點）**")
                 table_data = ai_result.get("table_rows", [])
                 if table_data:
                     df_summary = pd.DataFrame(table_data)
                     st.table(df_summary)
             except Exception as e:
                 st.warning(f"AI 分析暫時發生錯誤，以下為您顯示原始新聞清單（錯誤原因：{e}）")
-
+    elif not all_news:
+        st.info(f"📭 {stock_name}（{stock_id}）近期無重大新聞報導。")
     elif not api_key:
         st.warning("💡 尚未偵測到 `GEMINI_API_KEY`。請設定於網頁金鑰管理以啟用 AI 分析功能。")
 
-    with st.expander("📰 點擊展開原始新聞來源連結"):
+    with st.expander("📰 點擊展開原始新聞來源連結（已標註日期與分類）"):
         for item in all_news:
-            st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
+            st.markdown(f"• **[{item.get('news_tag', '')}] [{item.title}]({item.link})** <small style='color:gray'>({item.get('tw_date', '')})</small>", unsafe_allow_html=True)
 
 # ================= TAB 5: 今日及近期影響投資的國際大事精選 =================
 with tab5:
-    st.markdown("**🌍 今日與近期影響投資的國際大事精選**")
+    st.markdown("**🌍 近 7 日影響投資的國際大事精選**")
     api_key_global = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key_global:
         api_key_global = st.text_input("🔑 請輸入 Gemini API 金鑰：", type="password", key="api_key_tab5")
 
-    macro_news = get_google_news("美股 聯準會 全球經濟 股市", max_items=6)
-    tech_geo_news = get_google_news("AI 晶片 關稅 國際財經 重大", max_items=6)
+    macro_news = get_google_news("美股 聯準會 全球經濟 股市", max_items=6, days_limit=7, tag_label="國際總經")
+    tech_geo_news = get_google_news("AI 晶片 關稅 國際財經 重大", max_items=6, days_limit=7, tag_label="科技產業")
     global_all = macro_news + tech_geo_news
 
     if global_all and api_key_global:
-        g_raw_text = "\n".join([f"- {item.title} ({item.published})" for item in global_all])
-        with st.spinner("🌐 正在精選今日與近期全球重要財經大事..."):
+        g_raw_text = "\n".join([f"- [{item.get('tw_date', '近期')}] {item.title}" for item in global_all])
+        with st.spinner("🌐 正在精選近 7 日全球重要財經大事..."):
             try:
                 g_res = analyze_global_events_with_ai(api_key_global, g_raw_text)
                 st.info(f"**🧭 全球市場風向：** {g_res.get('market_mood', '')}")
 
                 for ev in g_res.get("events", []):
                     tag = ev.get("impact_tag", "🟡 中性觀察")
+                    t_loc = ev.get("time_location", "")
                     border_c = "#d32f2f" if "🔴" in tag else ("#2e7d32" if "🟢" in tag else "#f59e0b")
                     ev_html = (
                         f'<div style="border-left:4px solid {border_c};background:#ffffff;border-top:1px solid #e2e8f0;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:8px;">'
-                        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">'
                         f'<span style="font-weight:700;font-size:14px;color:#1e293b;">{ev.get("title", "")}</span>'
                         f'<span style="font-size:11px;font-weight:700;">{tag}</span>'
                         f'</div>'
+                        f'<div style="font-size:11px;color:#64748b;margin-bottom:4px;">📍 {t_loc}</div>'
                         f'<div style="font-size:13px;color:#475569;line-height:1.45;">{ev.get("summary", "")}</div>'
                         f'</div>'
                     )
@@ -1067,14 +1183,14 @@ with tab5:
     elif not api_key_global:
         st.warning("💡 尚未偵測到 `GEMINI_API_KEY`，請設定金鑰後即可自動產出精簡國際大事重點。")
 
-    with st.expander("📰 點擊展開原始國際財經新聞連結"):
+    with st.expander("📰 點擊展開近 7 日原始國際財經新聞連結"):
         for item in global_all:
-            st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.published})</small>", unsafe_allow_html=True)
+            st.markdown(f"• **[{item.title}]({item.link})** <small style='color:gray'>({item.get('tw_date', '')})</small>", unsafe_allow_html=True)
 
 # ================= TAB 6: 七檔持股每日情報員 =================
 with tab6:
-    st.markdown("**🕵️ 核心持股每日盤前情報員**")
-    st.caption("自動掃描清單內所有持股的最新重訊、法說與供應鏈動態（避免報紙漏接）")
+    st.markdown("**🕵️ 核心持股每日盤前情報員（近 14 日追蹤）**")
+    st.caption("自動掃描清單內所有持股近兩週的最新重訊、營收與供應鏈動態")
 
     api_key_intel = st.secrets.get("GEMINI_API_KEY", "")
     if not api_key_intel:
@@ -1084,19 +1200,19 @@ with tab6:
         if not api_key_intel:
             st.warning("💡 請先設定 `GEMINI_API_KEY`（於網頁金鑰管理或上方輸入框）。")
         else:
-            with st.spinner("🕵️ 情報員正在逐檔掃描最新重訊、營收公告與產業新聞..."):
+            with st.spinner("🕵️ 情報員正在逐檔掃描近 14 天最新重訊與營收公告..."):
                 try:
                     raw_sections = []
                     news_map = {}
                     for w_item in watchlist:
                         w_id = w_item["id"]
                         w_name = w_item["name"]
-                        entries = get_google_news(f"{w_name} {w_id} 營收 OR 法說 OR 重訊 OR 財經", max_items=3)
+                        entries = get_google_news(f"{w_name} {w_id} 營收 OR 法說 OR 重訊 OR 財經", max_items=3, days_limit=14, tag_label="近期重訊")
                         news_map[f"{w_id} {w_name}"] = entries
                         if entries:
-                            lines = "\n".join([f"  - {e.title} ({e.published[:16]})" for e in entries])
+                            lines = "\n".join([f"  - [{e.get('tw_date', '近期')}] {e.title}" for e in entries])
                         else:
-                            lines = "  - 近期無重大新聞"
+                            lines = "  - 近 14 天無重大新聞"
                         raw_sections.append(f"【{w_id} {w_name}】\n{lines}")
 
                     intel_res = generate_portfolio_intel_briefing(api_key_intel, "\n\n".join(raw_sections))
@@ -1111,24 +1227,26 @@ with tab6:
 
         for s_item in res_data.get("stocks", []):
             sig = s_item.get("signal", "🟡 持平觀察")
+            t_loc = s_item.get("time_location", "")
             b_color = "#d32f2f" if "🔴" in sig else ("#2e7d32" if "🟢" in sig else "#f59e0b")
             card_html = (
                 f'<div style="border-left:4px solid {b_color};background:#ffffff;border-top:1px solid #e2e8f0;border-right:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:8px;">'
-                f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">'
                 f'<span style="font-weight:700;font-size:14px;color:#1e293b;">📌 {s_item.get("code_name", "")}</span>'
                 f'<span style="font-size:11px;font-weight:700;">{sig}</span>'
                 f'</div>'
+                f'<div style="font-size:11px;color:#64748b;margin-bottom:4px;">📍 {t_loc}</div>'
                 f'<div style="font-size:13px;color:#475569;line-height:1.45;">{s_item.get("headline", "")}</div>'
                 f'</div>'
             )
             st.markdown(card_html, unsafe_allow_html=True)
 
         if "portfolio_intel_news" in st.session_state:
-            with st.expander("📰 點擊展開各檔原始新聞連結"):
+            with st.expander("📰 點擊展開各檔近 14 天原始新聞連結"):
                 for k_title, n_entries in st.session_state["portfolio_intel_news"].items():
                     st.markdown(f"**{k_title}**")
                     if n_entries:
                         for e in n_entries:
-                            st.markdown(f"• [{e.title}]({e.link}) <small style='color:gray'>({e.published[:16]})</small>", unsafe_allow_html=True)
+                            st.markdown(f"• [{e.title}]({e.link}) <small style='color:gray'>({e.get('tw_date', '')})</small>", unsafe_allow_html=True)
                     else:
-                        st.caption("暫無近期新聞")
+                        st.caption("近 14 天無重大新聞")
